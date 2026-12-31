@@ -1,4 +1,4 @@
-"""Malt die Airbrush-Schriftzüge für die Roboter -> models/labels.png (wird ins Spiel eingebettet).
+"""Malt die Airbrush-Schriftzüge für die Figuren -> models/labels.png (wird ins Spiel eingebettet).
 Aufruf: python3 models/build_labels.py    Braucht: python3-pil, python3-numpy, python3-scipy"""
 import os, math, numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -54,10 +54,47 @@ def paint(k, H, lines, font, stops, mist, line, slant, arc):         # lines: ei
         over((255, 255, 255), ray * 1.5 + np.exp(-X2 / 2) * np.clip(1 - Y2 / (R * .7), 0, 1) ** 2 * .7 + np.exp(-(X * X + Y * Y) / 110) + .4 * np.exp(-(X * X + Y * Y) / 900))
     o = np.concatenate([rgb, al[..., None]], -1).reshape(H, SS, W, SS, 4).mean((1, 3)); a = np.maximum(o[..., 3:], 1e-6)
     return Image.fromarray((np.clip(np.concatenate([o[..., :3] / a, o[..., 3:]], -1), 0, 1) * 255 + .5).astype(np.uint8), 'RGBA')
+def nike():                                                         # schlichter Schuhaufdruck: vier kräftige, schräge Buchstaben
+    L = {'N': [[(0, 0), (.3, 0), (.3, 1), (0, 1)], [(.7, 0), (1, 0), (1, 1), (.7, 1)], [(0, 0), (.32, 0), (1, 1), (.68, 1)]], 'I': [[(0, 0), (.3, 0), (.3, 1), (0, 1)]],
+         'K': [[(0, 0), (.3, 0), (.3, 1), (0, 1)], [(.22, .55), (.66, 0), (1.02, 0), (.5, .64)], [(.36, .42), (.6, .3), (1.05, 1), (.69, 1)]], 'E': [[(0, 0), (.3, 0), (.3, 1), (0, 1)]] + [[(0, y), (.86, y), (.86, y + .22), (0, y + .22)] for y in (0, .39, .78)]}
+    S = 4; im = Image.new('L', (W * S, 320 * S)); d = ImageDraw.Draw(im); x = 130
+    for t, adv in zip('NIKE', (1.17, .47, 1.12, 1)):
+        for P in L[t]: d.polygon([((x + u * 205 + (1 - v) * 62) * S, (52 + v * 216) * S) for u, v in P], fill=255)
+        x += adv * 205
+    a = im.resize((W, 320), Image.LANCZOS); o = Image.new('RGBA', (W, 320), (14, 14, 18, 0)); o.putalpha(a); return o
+def balken(text, col, rand=None):                                   # klare Druckbuchstaben aus Balken und Bögen, auf Wunsch mit Rand (Serverschild, Hosenbein)
+    S = 4; adv = {'F': 134, 'r': 98, 'e': 152, 'd': 156, 'l': 60, 'i': 60, 'x': 140, 'K': 152, 'n': 150, 'u': 150, 's': 132}; adv = {k: v + 8 * bool(rand) for k, v in adv.items()}; V = max(W, sum(adv[t] for t in text) + 40); im = Image.new('L', (V * S, 320 * S)); d = ImageDraw.Draw(im); H, B, T = 236, 30 if rand else 44, 40; X = H * .68; x = 0       # Höhe, Strichbreite, Oberkante, Höhe der Kleinbuchstaben
+    def bar(a, b, c, e): d.rectangle((a * S, (T + b) * S, c * S - 1, (T + e) * S - 1), fill=255)
+    def arc(a, r, w0, w1): d.arc((a * S, (T + H - X) * S, (a + r) * S, (T + H) * S), w0, w1, fill=255, width=B * S)
+    x = (V - sum(adv[t] for t in text) + 12) / 2
+    for t in text:
+        if t in 'FliK': bar(x, H - X if t == 'i' else 0, x + B, H)
+        if t == 'F': bar(x, 0, x + 122, B); bar(x, 92, x + 106, 92 + B)
+        if t == 'i': bar(x, 0, x + B, B)
+        if t == 'r': bar(x, H - X, x + B, H); arc(x, 130, 180, 292)
+        if t == 'e': arc(x, 140, 40, 360); bar(x + 20, H - X / 2 - B * .32, x + 140, H - X / 2 + B * .36)
+        if t == 'd': arc(x, 140, 0, 360); bar(x + 140 - B, 0, x + 140, H)
+        if t == 'K':
+            for P in (((B - 8, 138), (104, 0), (142, 0), (B - 8, 178)), ((52, 118), (76, 88), (148, H), (110, H))): d.polygon([((x + a) * S, (T + b) * S) for a, b in P], fill=255)
+        if t == 'n': bar(x, H - X, x + B, H); arc(x, 136, 180, 360); bar(x + 136 - B, H - X / 2, x + 136, H)
+        if t == 'u': bar(x, H - X, x + B, H - X / 2); arc(x, 136, 0, 180); bar(x + 136 - B, H - X, x + 136, H)
+        if t == 's':
+            h = (X + B - 6) / 2
+            for y, w0, w1 in ((H - X, 90, 335), (H - h, 270, 515)): d.arc((x * S, (T + y) * S, (x + 120) * S, (T + y + h) * S), w0, w1, fill=255, width=(B - 6 * (not rand)) * S)
+        if t == 'x':
+            for p, q in ((0, 128), (128, 0)): h = 26 * (1 if q > p else -1); d.polygon([((x + a) * S, (T + b) * S) for a, b in ((min(p, 128 - 52) if p else 0, H - X), ((52 if not p else 128), H - X), ((128 if q else 52), H), ((76 if q else 0), H))], fill=255)
+        x += adv[t]
+    a = im.resize((W, 320), Image.LANCZOS)
+    if rand: a = Image.new('L', (W, 320)); a.paste(im.crop(im.getbbox()).resize((W - 40, 230), Image.LANCZOS), (20, 45))      # volle Länge, schmales Band
+    o = Image.new('RGBA', (W, 320), (*col, 0)); o.putalpha(a)
+    if rand:                                                        # Rand: Schrift um 13 Bildpunkte verbreitert und unterlegt
+        m = np.asarray(a, np.float32) / 255; r = np.clip(14 - edt(m < .5), 0, 1); al = np.maximum(m, r)[..., None]; c = np.array(rand, np.float32) * (1 - m[..., None]) + np.array(col, np.float32) * m[..., None]
+        o = Image.fromarray(np.concatenate([c, al * 255], -1).astype(np.uint8), 'RGBA')
+    return o
 from concurrent.futures import ProcessPoolExecutor
-if __name__ == '__main__':                                          # oben die einzeiligen (320 hoch), darunter die zweizeiligen (768 hoch)
+if __name__ == '__main__':                                          # oben die einzeiligen (320 hoch), darunter die zweizeiligen (768 hoch), zuletzt Schuhaufdruck, Serverschild und Hosenbein
     jobs = [(k, 320, [l[0]], *l[1:]) for k, l in enumerate(LABELS)] + [(k + 9, 768, l[0].replace('nD', 'n D').split(), *l[1:]) for k, l in enumerate(LABELS)]
-    with ProcessPoolExecutor(4) as ex: ims = [f.result() for f in [ex.submit(paint, *j) for j in jobs]]
+    with ProcessPoolExecutor(4) as ex: ims = [f.result() for f in [ex.submit(paint, *j) for j in jobs]] + [nike(), balken('FredFlix', (232, 18, 28)), balken('Knuddels', (255, 255, 255), (12, 14, 34))]
     out = Image.new('RGBA', (W, sum(i.height for i in ims))); y = 0
     for i in ims: out.paste(i, (0, y)); y += i.height
     out.save(f'{HERE}/labels.png', optimize=True)

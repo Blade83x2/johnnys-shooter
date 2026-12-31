@@ -1,8 +1,8 @@
 # Johnnys Shooter
 
-Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Roboter oder mit bis zu acht Spielern im LAN. Das 3D-Bild berechnet die Grafikkarte mit OpenGL 3.3. Ohne passenden Treiber rechnet automatisch der Prozessor.
+Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Gegner oder mit bis zu acht Spielern im LAN. Das 3D-Bild berechnet die Grafikkarte mit OpenGL 3.3. Ohne passenden Treiber rechnet automatisch der Prozessor.
 
-![Roboterauswahl](docs/auswahl.jpg)
+![Figurenauswahl](docs/auswahl.jpg)
 
 | | |
 |---|---|
@@ -13,7 +13,17 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen 
 
 - **Vier Karten:** Halle, Wüste (Ruinen und Oase), Berge (Blockhütten zwischen Felsen und Tannen) und Insel (Palmenstrand mit Lagune), dazu „Zufall“. Die Häuser sind begehbar, durch die Fenster kann man schießen und Granaten werfen.
 - **KI-Gegner** in drei Stufen (Leicht, Normal, Schwer): Er patrouilliert, sucht dich, holt sich Medikits, wirft Granaten und legt oder entschärft Bomben.
-- **Sechs Roboter** zur Auswahl: Ranger, Titan, Viper, Skull, Ronin und Blechi. Sie unterscheiden sich nur im Aussehen.
+- **Zehn Figuren** zur Auswahl. Sie unterscheiden sich nur im Aussehen:
+  - Chris, der bärtige Bombenleger
+  - Fred, der KI PromtMaster
+  - Elfi, das Haustier
+  - Claudia, der Zombie
+  - EierMann, der Hühnerkönig
+  - Üni, der Photovoltaik-König
+  - Rosi, ganz in Rosa
+  - Rudi, der Anwalt mit Aktenkoffer
+  - Schneckchen, lebt das Kiffer-Dasein
+  - Johnny, Herr der Dinge
 - **Fünf Waffen:** Sturmgewehr und Pistole hast du von Anfang an. Maschinenpistole, Schrotflinte und Scharfschützengewehr liegen auf der Karte.
 - **Granaten und Bomben** mit zwei Bombenplätzen, A und B.
 - **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server.
@@ -66,7 +76,7 @@ Wer zuerst **10 Punkte** hat, gewinnt.
 
 1. Alle starten das Spiel in derselben Version. Zum Weitergeben reicht die eine Datei `johnnys-shooter`. Auf dem anderen PC müssen nur GTK 3 und PulseAudio installiert sein.
 2. Einer klickt auf **Spielen** und wählt die Karte. Sie gilt für alle.
-3. Die anderen öffnen **LAN-Spiel**, wählen ihren Roboter und klicken auf das gefundene Spiel oder geben die IP-Adresse ein.
+3. Die anderen öffnen **LAN-Spiel**, wählen ihre Figur und klicken auf das gefundene Spiel oder geben die IP-Adresse ein.
 
 Findet ihr euch nicht, blockiert meist die Firewall. Auf dem PC des Gastgebers freigeben:
 

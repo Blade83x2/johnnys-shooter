@@ -60,13 +60,14 @@ void main() {
 const vec3 MA[8] = vec3[8](vec3(1, .4, .1), vec3(.6, .9, .75), vec3(1, .1, .015), vec3(1, .5, .14), vec3(0), vec3(0), vec3(1, .3, .07), vec3(.4, 1.3, .8));
 const float MT[8] = float[8](8., 8., 7., 8., -1., -1., 8., -1.);
 vec3 shadeMesh(int m, vec3 n, vec3 p, vec3 dpx, vec3 dpy, vec3 c, float ao, vec3 rd, vec3 L, float hurt, vec3 glow) {
+    float rough = m == 6 ? 1.6 : m == 3 || m >= 20 ? .18 : .75; if (m >= 20) m = m == 20 ? 2 : 0;      // 20 = Haut und Stoff, 21 = glatter Lack
     float hu = hurt * 90.; if (m == 4 || m == 5) return c + hu;
     float il = 1. / length(rd), nv = max(0., -dot(n, rd) * il), dt = 1.; vec3 r = 2. * nv * n + rd * il, a = abs(n);
     if (MT[m] >= 0.) {
         vec2 u, gx, gy; const float s = 2. / .75;
         if (m == 6) { u = vec2((p.z + p.y * .7) * 2.2, p.x * .35); gx = vec2((dpx.z + dpx.y * .7) * 2.2, dpx.x * .35); gy = vec2((dpy.z + dpy.y * .7) * 2.2, dpy.x * .35); }
         else { bool ux = a.x > a.y && a.x > a.z, vy = a.z >= a.x && a.z >= a.y; u = vec2(ux ? p.y : p.x, vy ? p.y : p.z) * s; gx = vec2(ux ? dpx.y : dpx.x, vy ? dpx.y : dpx.z) * s; gy = vec2(ux ? dpy.y : dpy.x, vy ? dpy.y : dpy.z) * s; }
-        dt = 1. + (grey(MT[m], u, gx, gy) - 1.) * (m == 6 ? 1.6 : .75);
+        dt = 1. + (grey(MT[m], u, gx, gy) - 1.) * rough;
     }
     float df = (.3 + .38 * nv + .4 * max(0., n.z) + .12 * max(0., -n.y)) * MA[m].x * ao * dt, fr = 1. - nv; fr *= fr; fr *= fr;
     float up = clamp((r.z + .15) * 1.4, 0., 1.), env = (.1 + .9 * up * up) * (MA[m].z + fr * (MA[m].z + .05)) * ao * dt, hl = pow(max(0., dot(r, vec3(.22, -.3, .93))), 32.); bool me = m == 1;
@@ -79,7 +80,7 @@ uniform vec4 uF; uniform vec2 uScHor; uniform vec3 uL; uniform float uHurt, uFog
 void main() {
     vec2 q = pix(); float s = (q.x - uView.x * .5) / uScHor.x; vec3 rd = vec3(uF.xy + uF.zw * s, (uScHor.y - q.y) / uScHor.x), N = normalize(n), C = c, G = vec3(0), dpx = dFdx(p), dpy = dFdy(p);
     for (int i = 0; i < uND; i++) {                                 // aufgesprühte Schrift
-        vec2 u = vec2(dot(uDu[i].xyz, p) + uDu[i].w, dot(uDv[i].xyz, p) + uDv[i].w), gx = vec2(dot(uDu[i].xyz, dpx), dot(uDv[i].xyz, dpx)), gy = vec2(dot(uDu[i].xyz, dpy), dot(uDv[i].xyz, dpy)); float fc = dot(N, uDn[i].xyz), k = uDn[i].w < 4. ? 320. / 768. : 1.;
+        vec2 u = vec2(dot(uDu[i].xyz, p) + uDu[i].w, dot(uDv[i].xyz, p) + uDv[i].w), gx = vec2(dot(uDu[i].xyz, dpx), dot(uDv[i].xyz, dpx)), gy = vec2(dot(uDu[i].xyz, dpy), dot(uDv[i].xyz, dpy)); float fc = dot(N, uDn[i].xyz), k = uDn[i].w < 4. || uDn[i].w > 7. ? 320. / 768. : 1.;
         if (fc < .2 || u.x <= 0. || u.y <= 0. || u.x >= 1. || u.y >= 1.) continue;
         vec4 e = textureGrad(uLabel, vec3(u.x, u.y * k, uDn[i].w), gx * vec2(1, k), gy * vec2(1, k)) * min(1., (fc - .2) * 5.); C = C * (1. - e.a) + e.rgb * 255. * 1.12; G = G * (1. - e.a) + e.rgb * 255.;
     }
@@ -190,7 +191,7 @@ in vec2 q; flat in vec4 c; out vec4 o;
 void main() { float r = length(q); if (r >= 1.) discard; float st = .45 + .55 * pow(abs(cos(atan(q.y, q.x) * 2.5 + uView.w * 37.)), 3.), k = clamp((st - r) / st, 0., 1.); k = k * k * .9 + exp(-r * r * 22.) * 1.3 + (1. - r) * (1. - r) * .12; o = vec4(k, k * 190. / 255., k * k * 90. / 255., 0); }
 //@select_fs
 out vec4 o;
-void main() {                                                       // Bühne der Roboterauswahl
+void main() {                                                       // Bühne der Figurenauswahl
     vec2 q = pix() - .5; float u = min(uView.y / 720., uView.x / 900.), foot = (uView.y - 720. * u) / 2. + 472. * u, v = q.y / uView.y, k = 10. + 16. * v, gl = 0., rim = 0.;
     for (float s = -1.; s < 2.; s += 2.) { float dx = (q.x - uView.x * .5 - s * 205. * u) / (150. * u), dy = (q.y - foot) / (30. * u), d = sqrt(dx * dx + dy * dy), hy = (q.y - foot + 170. * u) / (300. * u), h = dx * dx * .55 + hy * hy; gl += exp(-h * 2.2) * 34.; rim += exp(-(d - 1.) * (d - 1.) * 380.) * 150.; if (d < 1.) gl += 16.; }
     float n = fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453); o = vec4(vec3(k * .7 + gl * .55 + rim * .2 + n, k + gl * .8 + rim * .8 + n, k * 1.35 + gl + rim + n) / 255., 1);

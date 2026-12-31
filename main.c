@@ -275,11 +275,13 @@ static Player pl[MAXP]; static int me; static Enemy E;               // pl[0] = 
 static char pname[MAXP][NAMELEN], feed[4][96]; static float feed_t, over_t; static int winner;
 static gboolean client;                                             // TRUE: spielt auf einem fremden Server
 static gboolean cfg_bot = TRUE; static int home_diff;
-enum { RO_RANGER, RO_TITAN, RO_VIPER, RO_SKULL, RO_RONIN, RO_BLECHI, NROB };
-static const struct { const char *file, *name, *text; float col[3], sh, hip; } ROB[NROB] = {   // sh, hip: seitlicher Abstand von Schulter und Hüfte
-    {"ranger", "Ranger", "Der Allrounder in Orange", {.85f, .36f, .1f}, .15f, .078f}, {"titan", "Titan", "Schwerer Panzerroboter", {.09f, .24f, .72f}, .165f, .084f},
-    {"viper", "Viper", "Schlanker Späher mit einem Auge", {.3f, .75f, .12f}, .13f, .064f}, {"skull", "Skull", "Knochenmann aus Stahl", {.42f, .14f, .62f}, .135f, .066f},
-    {"ronin", "Ronin", "Samurai mit Helm und Schwert", {.66f, .07f, .09f}, .145f, .074f}, {"blechi", "Blechi", "Blechspielzeug von früher", {.1f, .5f, .62f}, .145f, .076f}};
+enum { RO_CHRIS, RO_FRED, RO_ELFI, RO_CLAUDIA, RO_EIERMANN, RO_UENI, RO_ROSI, RO_RUDI, RO_SCHNECK, RO_JOHNNY, NROB };
+static const struct { const char *file, *name, *text; float col[3], sh, hip; } ROB[NROB] = {   // col: Kleidung (im LAN Spielerfarbe), sh, hip: seitlicher Abstand von Schulter und Hüfte
+    {"chris", "Chris", "Der bärtige Bombenleger", {.50f, .80f, .34f}, .128f, .056f}, {"fred", "Fred", "KI PromtMaster", {.86f, .42f, .1f}, .118f, .052f},
+    {"elfi", "Elfi", "Das Haustier", {.12f, .5f, .72f}, .11f, .05f}, {"claudia", "Claudia", "Der Zombie", {.42f, .2f, .5f}, .102f, .046f},
+    {"eiermann", "EierMann", "Der Hühnerkönig", {.68f, .07f, .12f}, .112f, .055f}, {"ueni", "Üni", "Der Photovoltaik-König", {.95f, .62f, .06f}, .118f, .052f},
+    {"rosi", "Rosi", "Ganz in Rosa", {.95f, .28f, .55f}, .102f, .047f}, {"rudi", "Rudi", "Der Anwalt mit Aktenkoffer", {.17f, .2f, .3f}, .118f, .052f},
+    {"schneck", "Schneckchen", "Lebt das Kiffer-Dasein", {.45f, .25f, .62f}, .114f, .052f}, {"johnny", "Johnny", "Herr der Dinge", {.1f, .3f, .2f}, .118f, .052f}};
 static int cfg_rob, cfg_foe = NROB, foe; static guint8 prob[MAXP];   // cfg_foe = NROB: Zufall; foe = Typ des KI-Gegners, prob = Typ je Spieler
 static void send_names(void);
 static char cfg_name[NAMELEN] = "Spieler", cfg_ip[NAMELEN] = "";
@@ -1155,7 +1157,7 @@ static void update(float dt) {
  * Rahmen: u16 Länge (Typ + Nutzdaten), u8 Typ, Nutzdaten fester Größe. Alles Empfangene wird geprüft. */
 #define PORT_BASE 45454
 #define NPORTS 4
-#define PROTO 4
+#define PROTO 5
 #define MAGIC 0x4E484F4Au
 enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
 typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;
@@ -1629,7 +1631,7 @@ static Mat material(int t, float fu, float fv) {
     case 8: {                                                       // Nahdetail Metall: Schliff, Haarkratzer
         float br = stretch(fu, fv, 512, 14, 2) * .6f + stretch(fu, fv, 1024, 30, 3) * .4f, sc = scratches(fu, fv, 17) * .6f + scratches(fv, fu, 18) * .4f, g1 = fbm(fu, fv, 64, 4, 4);
         h = br * .25f + g1 * .3f - sc * .4f; r = g = b = .5f + (br - .5f) * .22f + (g1 - .5f) * .18f + sc * .28f; break; }
-    default: {                                                      // Feinstruktur für Roboter, Waffe, Kisten
+    default: {                                                      // Feinstruktur für Figuren, Waffe, Kisten
         float br = stretch(fu, fv, 256, 20, 2), sc = scratches(fu, fv, 99), wear = sst(.58f, .66f, fbm(fu, fv, 5, 6, 97)), s = fminf(edge(u, 64), edge(v + 20, 64));
         h = sst(.2f, .7f, s) * .8f + n * .3f + fine * .3f - sc * .5f - wear * .3f;
         r = g = b = (.5f + (n - .5f) * .2f + (br - .5f) * .1f + (fine - .5f) * .12f + sc * .2f - wear * .1f) * (.6f + .4f * sst(.1f, .7f, s)); }
@@ -1981,24 +1983,15 @@ static void load_models(void) {
     for (int i = 0; i < NMESH; i++) if (!mesh[i].nv) g_error("Modell %s fehlt in models.bin oder nature.bin", mn[i]);
 }
 /* Airbrush-Schriftzüge (models/build_labels.py), werden beim Zeichnen auf die Panzerung projiziert */
-enum { A_KILLA, A_DEAD, A_KRAEMER, A_JOHNNY, BIG, NLAB = BIG * 2, LW = 1024, LMIPS = 7 };              // + BIG: zweizeilige Fassung
-#define LHI(i) ((i) < BIG ? 320 : 768)
-#define LTOP(i) ((i) < BIG ? (i) * 320 : BIG * 320 + ((i) - BIG) * 768)
+enum { A_KILLA, A_DEAD, A_KRAEMER, A_JOHNNY, BIG, A_NIKE = BIG * 2, A_FREDFLIX, A_KNUDDELS, NLAB, LW = 1024, LMIPS = 7 };              // + BIG: zweizeilige Fassung
+#define LHI(i) ((i) < BIG || (i) >= A_NIKE ? 320 : 768)
+#define LTOP(i) ((i) < BIG ? (i) * 320 : (i) <= A_NIKE ? BIG * 320 + ((i) - BIG) * 768 : BIG * 1088 + ((i) - A_NIKE) * 320)
 enum { F_FRONT, F_BACK, F_RIGHT, F_LEFT };
 static guint32 *lab[NLAB][LMIPS];
 static const struct { int rob, limb, id, face; float x, y, z, hw, rot; } LAB[] = {        // Mitte, halbe Breite, Drehung in Grad
-    {RO_RANGER, L_TORSO, BIG + A_KILLA, F_BACK, 0, 0, .119f, .073f, 0}, {RO_RANGER, L_TORSO, A_JOHNNY, F_FRONT, 0, 0, .17f, .086f, 0}, {RO_RANGER, L_UPARM, BIG + A_DEAD, F_RIGHT, 0, 0, -.004f, .043f, 0},
-    {RO_RANGER, L_THIGH, A_KRAEMER, F_RIGHT, .004f, 0, -.085f, .07f, 90}, {RO_RANGER, L_FOREARM, A_KRAEMER, F_BACK, 0, 0, -.068f, .056f, 90},
-    {RO_TITAN, L_TORSO, BIG + A_DEAD, F_BACK, 0, 0, .127f, .092f, 0}, {RO_TITAN, L_TORSO, A_KRAEMER, F_FRONT, 0, 0, .187f, .108f, 0}, {RO_TITAN, L_UPARM, BIG + A_KILLA, F_RIGHT, 0, 0, -.004f, .072f, 0},
-    {RO_TITAN, L_THIGH, A_JOHNNY, F_RIGHT, .003f, 0, -.085f, .076f, 90}, {RO_TITAN, L_FOREARM, A_KILLA, F_BACK, 0, 0, -.068f, .062f, 90},
-    {RO_VIPER, L_TORSO, BIG + A_DEAD, F_BACK, 0, 0, .112f, .045f, 0}, {RO_VIPER, L_TORSO, BIG + A_JOHNNY, F_FRONT, 0, 0, .132f, .064f, 0}, {RO_VIPER, L_UPARM, BIG + A_KILLA, F_RIGHT, -.003f, 0, .009f, .044f, 0},
-    {RO_VIPER, L_THIGH, A_KRAEMER, F_RIGHT, .004f, 0, -.082f, .068f, 90}, {RO_VIPER, L_FOREARM, A_JOHNNY, F_BACK, 0, 0, -.07f, .052f, 90},
-    {RO_SKULL, L_TORSO, BIG + A_DEAD, F_BACK, 0, 0, .113f, .07f, 0}, {RO_SKULL, L_HEAD, BIG + A_KILLA, F_RIGHT, -.026f, 0, .094f, .046f, 0}, {RO_SKULL, L_HEAD, BIG + A_KILLA, F_LEFT, -.026f, 0, .094f, .046f, 0},
-    {RO_SKULL, L_UPARM, BIG + A_JOHNNY, F_RIGHT, 0, 0, .0f, .044f, 0}, {RO_SKULL, L_THIGH, A_KRAEMER, F_FRONT, 0, 0, -.074f, .056f, 90},
-    {RO_RONIN, L_TORSO, BIG + A_JOHNNY, F_BACK, 0, 0, .115f, .074f, 0}, {RO_RONIN, L_TORSO, A_KILLA, F_FRONT, 0, 0, .168f, .072f, 0}, {RO_RONIN, L_UPARM, BIG + A_KRAEMER, F_RIGHT, 0, 0, -.014f, .05f, 0},
-    {RO_RONIN, L_SHIN, A_DEAD, F_FRONT, 0, 0, -.086f, .062f, 90}, {RO_RONIN, L_FOREARM, A_DEAD, F_BACK, 0, 0, -.068f, .056f, 90},
-    {RO_BLECHI, L_TORSO, BIG + A_KRAEMER, F_BACK, 0, 0, .118f, .082f, 0}, {RO_BLECHI, L_TORSO, A_KILLA, F_FRONT, 0, 0, .069f, .1f, 0}, {RO_BLECHI, L_HEAD, BIG + A_DEAD, F_BACK, 0, 0, .052f, .06f, 0},
-    {RO_BLECHI, L_SHIN, A_JOHNNY, F_FRONT, 0, 0, -.076f, .068f, 90}, {RO_BLECHI, L_FOREARM, A_DEAD, F_BACK, 0, 0, -.07f, .056f, 90}};
+    {RO_FRED, L_TORSO, A_FREDFLIX, F_BACK, 0, 0, .364f, .068f, 0}, {RO_FRED, L_THIGH, A_KNUDDELS, F_RIGHT, .002f, 0, -.0905f, .073f, 90}, {RO_FRED, L_THIGH, A_KNUDDELS, F_FRONT, 0, 0, -.0945f, .073f, 90}, {RO_CLAUDIA, L_TORSO, BIG + A_DEAD, F_BACK, 0, 0, .1f, .062f, 0}, {RO_ROSI, L_TORSO, BIG + A_KILLA, F_BACK, 0, 0, .115f, .06f, 0},
+    {RO_RUDI, L_PELVIS, A_KRAEMER, F_RIGHT, 0, 0, -.106f, .068f, 0}, {RO_JOHNNY, L_TORSO, BIG + A_JOHNNY, F_BACK, 0, 0, .04f, .085f, 0}, {RO_CHRIS, L_THIGH, A_KILLA, F_RIGHT, .002f, 0, -.104f, .057f, 90},
+    {RO_CHRIS, L_FOOT, A_NIKE, F_RIGHT, .012f, 0, -.0135f, .031f, 0}, {RO_CHRIS, L_FOOT, A_NIKE, F_LEFT, .012f, 0, -.0135f, .031f, 0}};
 static cairo_status_t png_mem(void *c, unsigned char *d, unsigned n) { const guint8 **p = c; if (n > (gsize)(labels_end - *p)) return CAIRO_STATUS_READ_ERROR; memcpy(d, *p, n); *p += n; return CAIRO_STATUS_SUCCESS; }
 static void load_labels(void) {
     const guint8 *p = labels_png; cairo_surface_t *q = cairo_image_surface_create_from_png_stream(png_mem, &p);
@@ -2303,7 +2296,8 @@ static void draw_mesh(int id, const Xf *m, const Frame *f, const float *team, co
 static inline guint32 shade_mesh(const RCall *k, int mat, const float *a, int x, int y, float t) {
     /* Material: Streulicht, Glanzpunkt, Spiegelung, Nahdetail-Textur, Metall */
     static const struct { float d, s, e; int tex; gboolean metal; } M[8] = {{1, .4f, .1f, 8, 0}, {.6f, .9f, .75f, 8, 1}, {1, .1f, .015f, 7, 0}, {1, .5f, .14f, 8, 0}, {0, 0, 0, -1, 0}, {0, 0, 0, -1, 0}, {1, .3f, .07f, 8, 0}, {.4f, 1.3f, .8f, -1, 0}};
-    const Frame *f = &k->f; float hu = f->hurt * 90, ao = a[9];
+    const Frame *f = &k->f; float hu = f->hurt * 90, ao = a[9], rough = mat == 6 ? 1.6f : mat == 3 || mat >= 20 ? .18f : .75f;      // Figuren sind glatter als Waffen
+    if (mat >= 20) mat = mat == 20 ? 2 : 0;                         // 20 = Haut und Stoff, 21 = glatter Lack
     if (mat == 4 || mat == 5) return pack(a[6] + hu, a[7] + hu, a[8] + hu);
     float c = (x + .5f - W * .5f) / k->sc; V3 rd = v3(f->fx + f->rx * c, f->fy + f->ry * c, (f->hor - y - .5f) / k->sc), n = norm(v3(a[0], a[1], a[2]));
     float il = 1 / sqrtf(dot(rd, rd)), nv = -dot(n, rd) * il; if (nv < 0) nv = 0;
@@ -2312,7 +2306,7 @@ static inline guint32 shade_mesh(const RCall *k, int mat, const float *a, int x,
         float ax = fabsf(n.x), ay = fabsf(n.y), az = fabsf(n.z), s = 1 / .75f, u, v;
         if (mat == 6) { u = (a[5] + a[4] * .7f) * 2.2f; v = a[3] * .35f; }                                    // Holzmaserung längs
         else { u = ax > ay && ax > az ? a[4] * s * 2 : a[3] * s * 2; v = az >= ax && az >= ay ? a[4] * s * 2 : a[5] * s * 2; }
-        dt = sample(M[mat].tex, lod(t / k->sc * TS * k->ts * .9f), u + 8, v + 8).g / 128.f; dt = 1 + (dt - 1) * (mat == 6 ? 1.6f : .75f);
+        dt = sample(M[mat].tex, lod(t / k->sc * TS * k->ts * .9f), u + 8, v + 8).g / 128.f; dt = 1 + (dt - 1) * rough;
     }
     float cr = a[6], cg = a[7], cb = a[8], gr = 0, gg = 0, gb = 0;             // g: Eigenleuchten der Farbe
     for (int i = 0; i < k->nd; i++) {                               // aufgesprühte Schrift
@@ -2367,7 +2361,7 @@ static void flush_meshes(void) {
                         }
                         float v[10]; const float *a = A->n, *b = B->n, *c = C->n;
                         for (int k = 0; k < 10; k++) v[k] = wa * a[k] + wb * b[k] + wc * c[k];
-                        if (q->mat >= 8) { if (shade_nature(&rc_[q->call], q->mat, v, t, q->lod, &o[x])) z[x] = t; continue; }
+                        if (q->mat >= 8 && q->mat < 20) { if (shade_nature(&rc_[q->call], q->mat, v, t, q->lod, &o[x])) z[x] = t; continue; }
                         z[x] = t; guint32 px = shade_mesh(&rc_[q->call], q->mat, v, x, y, t); o[x] = t > 3 && OUTSIDE && !studio ? foggy(px >> 16 & 255, px >> 8 & 255, px & 255, t) : px;
                     }
                 }
@@ -2546,17 +2540,22 @@ static const float PCOL[MAXP][3] = {{.15f, .45f, 1}, {.15f, .8f, .25f}, {.95f, .
 static void draw_bot(const Bot *q) {
     Frame f = world_frame(q->x, q->y, q->z, q->yaw); f.hurt = fmaxf(0, q->hurt); f.ts = 1;
     for (int k = 0; k < 3; k++) f.l[k] = f.l[k] * 1.1f + .06f;
-    const float sp = fminf(1, q->v / 2), sw = sinf(q->walk) * .12f * sp, z = fabsf(cosf(q->walk)) * .018f * sp - .008f * sp, idle = sinf(now_t * 1.8f + q->x) * .003f;
+    const float sp = fminf(1, q->v / 2), ln = q->rob == RO_FRED ? .26f + .05f * sp : 0, sw = sinf(q->walk) * (ln ? .09f : .12f) * sp, z = fabsf(cosf(q->walk)) * .018f * sp - .008f * sp - (ln ? .016f : 0), idle = sinf(now_t * 1.8f + q->x) * .003f;
     const float tw = .3f, rl = q->reload ? -.06f : 0, rc = q->flash > 0 ? -.025f : 0; const V3 X = v3(1, 0, 0);
     #define MESH(id, m) do { Xf m_ = (m); draw_mesh(id, &m_, &f, q->body, q->eye); } while (0)
     Xf torso = xf_yaw(v3(.004f, 0, .413f + z + idle), tw); torso.z = v3(.06f * sp, 0, 1);         // beim Laufen leicht vorgebeugt
-    MESH(LIMB(q->rob, L_PELVIS), xf_yaw(v3(0, 0, .37f + z), -sw * .8f)); MESH(LIMB(q->rob, L_TORSO), torso); MESH(LIMB(q->rob, L_HEAD), xf_yaw(v3(.012f + .015f * sp, 0, .663f + z + idle * 1.5f), sinf(now_t * .9f + q->y) * .06f));
+    V3 neck = v3(.012f + .015f * sp, 0, .663f + z + idle * 1.5f);
+    if (ln) {                                                       // Fred geht unter dem Serverschrank gebückt: Rumpf nach vorn, Kopf vorgestreckt
+        const float c = cosf(ln), s = sinf(ln); Xf a = {v3(c, 0, -s), v3(0, 1, 0), v3(s, 0, c), torso.t}, b = xf_yaw(v3(0, 0, 0), .16f);
+        torso = xf_mul(&a, &b); neck = xf_pt(&a, v3(.05f, 0, .243f)); neck.z += idle * .5f;
+    }
+    MESH(LIMB(q->rob, L_PELVIS), xf_yaw(v3(0, 0, .37f + z), -sw * .8f)); MESH(LIMB(q->rob, L_TORSO), torso); MESH(LIMB(q->rob, L_HEAD), xf_yaw(neck, sinf(now_t * .9f + q->y) * .06f));
     for (int s = -1; s <= 1; s += 2) {                              // Beine
         float ph = s * -sw, lift = fmaxf(0, -s * cosf(q->walk)) * .06f * sp; V3 hip = v3(0, s * ROB[q->rob].hip, .365f + z), an = v3(ph - .005f, s * (ROB[q->rob].hip + .002f), .05f + lift), kn = ik(hip, &an, .175f, .155f, X);
         MESH(LIMB(q->rob, L_THIGH), xf_limb(hip, kn, .175f, X, s)); MESH(LIMB(q->rob, L_SHIN), xf_limb(kn, an, .155f, X, s));
         float a = -lift * 6, c = cosf(a), n = sinf(a); MESH(LIMB(q->rob, L_FOOT), ((Xf){v3(c, 0, n), v3(0, s, 0), v3(-n, 0, c), an}));
     }
-    V3 g = v3(.1f + rc, .072f, .505f + z + rl + idle); Xf gun = xf_at(g, .5f); if (q->reload) { gun.x = v3(.46f, 0, .19f); gun.z = v3(-.19f, 0, .46f); }
+    V3 g = v3(.1f + rc + (ln ? .04f : 0), .072f, .505f + z + rl + idle); Xf gun = xf_at(g, .5f); if (q->reload) { gun.x = v3(.46f, 0, .19f); gun.z = v3(-.19f, 0, .46f); }
     V3 grip = xf_pt(&gun, v3(0, .01f, -.08f)), fore = xf_pt(&gun, v3(q->reload ? .17f : fminf(WP[q->gun].hand, .27f), -.01f, q->reload ? -.16f : -.05f));
     for (int s = -1; s <= 1; s += 2) {                              // Arme greifen die Waffe (IK)
         V3 sh = xf_pt(&torso, v3(0, s * ROB[q->rob].sh, .172f)), t = s > 0 ? grip : fore, el = ik(sh, &t, .15f, .17f, v3(-.25f, s * .8f, -1));
@@ -2664,14 +2663,14 @@ static void draw_weapon(void) {
     if (g == W_SNIPER && mv.x < 0) { mr = xf_shift(mr, v3(.04f + mv.x, .035f, .05f)); }                // rechte Hand am Verschluss
     const float *tc = lan() ? PCOL[me] : ROB[cfg_rob].col;
     static const V3 EL[2] = {{-.36f, .13f, -.26f}, {-.42f, -.18f, -.19f}}, WR[2] = {{-.078f, .028f, -.108f}, {-.078f, -.025f, -.062f}};
-    for (int i = 0; i < 2; i++) {                                   // Hände und Unterarme des eigenen Roboters
+    for (int i = 0; i < 2; i++) {                                   // Hände und Unterarme der eigenen Figur
         const Xf *hx = i ? &ml : &mr; Xf a = xf_limb(EL[i], WR[i], .132f, v3(.3f, 0, -1), i ? -1 : 1); a.x = vmul(a.x, 1.1f); a.y = vmul(a.y, 1.1f); a = xf_mul(hx, &a);
         draw_mesh(i ? M_HAND_L : M_HAND_R, hx, &f, WHITE3, WHITE3); draw_mesh(LIMB(cfg_rob, L_FOREARM), &a, &f, tc, tc);
     }
     if (P.flash > 0) add_glow(&f, xf_pt(&m, v3(w->muz + .04f, 0, .025f)), (g == W_SHOTGUN || g == W_SNIPER ? .32f : g == W_SMG ? .15f : .22f) * k);
     SC = sc;
 }
-/* Auswahlbildschirm: zwei Drehteller, links der eigene Roboter, rechts der Gegner */
+/* Auswahlbildschirm: zwei Drehteller, links die eigene Figur, rechts der Gegner */
 static double select_t;                                             // Drehung beginnt beim Öffnen von vorn
 static void render_select(void) {
     static int shown = -1; static double last; double now = g_get_monotonic_time() / 1e6; if (now - last > .3 || shown != cfg_rob) select_t = now; last = now; shown = cfg_rob;
@@ -2853,7 +2852,7 @@ static void change(int id, int dir) {
     switch (id) {
     case M_DIFF: if (!client) diff = (diff + dir + 3) % 3; break;
     case R_BOT: cfg_bot = !cfg_bot; break;
-    case R_ROB: case M_START: set_robot(cfg_rob + dir); break;      // auf „Los geht's“ blättern die Pfeile durch die eigenen Roboter
+    case R_ROB: case M_START: set_robot(cfg_rob + dir); break;      // auf „Los geht's“ blättern die Pfeile durch die eigenen Figuren
     case R_FOE: cfg_foe = (cfg_foe + dir + NROB + 1) % (NROB + 1); if (cfg_foe < NROB && !client) { foe = cfg_foe; send_names(); } play(S_CLICK, .6f, .6f); break;
     case R_MUTE: set_mute(!muted); play(S_PICK, .7f, .7f); break;
     case R_RES: cfg_res = CLAMP(cfg_res + dir, 0, NRES - 1); break;
@@ -2961,17 +2960,17 @@ static void draw_menu(cairo_t *c, int w, int h) {
         menu_row(c, M_RESET, "Standardwerte", cx - 148 * u, y, 284 * u, 42 * u, u);
         menu_row(c, M_BACK, "Zurück", cx + 148 * u, y, 284 * u, 42 * u, u);
     } else if (page == 3) {
-        text(c, cx, 62 * u, 38 * u, .5, "ROBOTER UND KARTE", .4, .95, 1, 1);
+        text(c, cx, 62 * u, 38 * u, .5, "FIGUR UND KARTE", .4, .95, 1, 1);
         for (int s = 0; s < 2; s++) {
             float x = cx + (s ? 205 : -205) * u; int q = s ? cfg_foe : cfg_rob;
             text(c, x, 98 * u, 15 * u, .5, s ? "GEGNER" : "DU", s ? 1 : .5, s ? .5 : 1, s ? .4 : .7, 1);
-            text(c, x, 524 * u, 15 * u, .5, q == NROB ? "Bei jedem Einstieg ein anderer" : ROB[q].text, .75, .85, .95, 1);
+            text(c, x, 524 * u, 15 * u, .5, q == NROB ? "Bei jedem Einstieg jemand anderes" : ROB[q].text, .75, .85, .95, 1);
         }
         text(c, cx, 330 * u, 30 * u, .5, "VS", 1, .85, .4, .9);
         float ms = 5 * u, mx = cx - MW * ms / 2, my = 112 * u; int cm = cfg_map < NMAP ? cfg_map : (int)(g_get_monotonic_time() / 1200000) % NMAP;      // Zufall: alle im Wechsel
         cairo_set_source_rgba(c, 0, .04, .08, .7); cairo_rectangle(c, mx - 4 * u, my - 4 * u, MW * ms + 8 * u, MH * ms + 8 * u); cairo_fill(c); draw_plan(c, cm, mx, my, ms, 1);
         text(c, cx, my + MH * ms + 22 * u, 15 * u, .5, cfg_map < NMAP ? MAPS[cm].name : "Zufall", 1, .85, .4, 1);
-        menu_row(c, R_ROB, "Dein Roboter", cx - 205 * u, 536 * u, 390 * u, 38 * u, u);
+        menu_row(c, R_ROB, "Deine Figur", cx - 205 * u, 536 * u, 390 * u, 38 * u, u);
         menu_row(c, R_FOE, "KI-Gegner", cx + 205 * u, 536 * u, 390 * u, 38 * u, u);
         menu_row(c, R_MAP, "Karte", cx, 580 * u, 800 * u, 38 * u, u);
         menu_row(c, M_START, !started || over ? "Los geht’s!" : new_map() ? "Neue Runde auf dieser Karte" : "Weiterspielen", cx, 624 * u, 800 * u, 42 * u, u);
@@ -2987,7 +2986,7 @@ static void draw_menu(cairo_t *c, int w, int h) {
         text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
         y = 136 * u;
         menu_row(c, R_NAME, "Dein Name", cx, y, 580 * u, 40 * u, u); y += 45 * u;
-        if (!client) { menu_row(c, R_BOT, "KI-Roboter spielt im LAN mit", cx, y, 580 * u, 40 * u, u); y += 45 * u; menu_row(c, R_ROB, "Dein Roboter", cx, y, 580 * u, 40 * u, u); y += 45 * u; }
+        if (!client) { menu_row(c, R_BOT, "KI-Gegner spielt im LAN mit", cx, y, 580 * u, 40 * u, u); y += 45 * u; menu_row(c, R_ROB, "Deine Figur", cx, y, 580 * u, 40 * u, u); y += 45 * u; }
         y += 8 * u; text(c, cx - 290 * u, y + 16 * u, 15 * u, 0, "BEI ANDEREN MITSPIELEN", .55, .7, .8, 1); y += 26 * u;
         if (!client) { menu_row(c, R_IP, "IP-Adresse", cx, y, 580 * u, 40 * u, u); y += 45 * u; }
         menu_row(c, M_CONN, client ? "Trennen" : up.fd >= 0 ? "Abbrechen" : "Verbinden", cx, y, 580 * u, 40 * u, u); y += 45 * u;
@@ -3012,7 +3011,7 @@ static void draw_menu(cairo_t *c, int w, int h) {
         y = 228 * u;
         menu_row(c, M_PLAY, over ? "Neue Runde" : started ? "Weiterspielen" : "Spielen", cx, y, 420 * u, 46 * u, u);
         gboolean rb = started && !over && !client; float st = (rb ? 47 : 54) * u, rh = (rb ? 41 : 46) * u; y += rb ? 51 * u : st;
-        if (rb) { menu_row(c, M_ROBOT, "Roboter und Karte", cx, y, 420 * u, rh, u); y += st; }
+        if (rb) { menu_row(c, M_ROBOT, "Figur und Karte", cx, y, 420 * u, rh, u); y += st; }
         menu_row(c, M_DIFF, "KI-Stärke", cx, y, 420 * u, rh, u);
         menu_row(c, M_LAN, "LAN-Spiel", cx, y + st, 420 * u, rh, u);
         menu_row(c, M_SET, "Einstellungen", cx, y + 2 * st, 420 * u, rh, u);
@@ -3251,7 +3250,7 @@ static void menu_action(int id) {
     switch (id) {
     case M_ROBOT: page = 3; sel = M_START; break;
     case M_PLAY:
-        if (!client && (!started || (over && !lan()))) { page = 3; sel = M_START; break; }      // erst den Roboter wählen
+        if (!client && (!started || (over && !lan()))) { page = 3; sel = M_START; break; }      // erst die Figur wählen
         set_capture(TRUE); break;
     case M_START:
         cfg_save();
@@ -3389,7 +3388,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; cfg_bot = FALSE;
     if (mode == 2) goto absturz;
     if (!(kid = fork())) {                                          // Gastgeber steht still in der Mitte
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_RONIN; net_init(); menu_action(M_START); P.hp = 100; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
+        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
         while (g_get_monotonic_time() < end) {
             if (P.alive) { P.x = 11.5f; P.y = 8.5f; P.vx = P.vy = 0; } else died = 1;
             step(); g_usleep(8000);
@@ -3398,7 +3397,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
         }
         _exit(4);
     }
-    g_strlcpy(cfg_name, "Gast\u00fc", NAMELEN); cfg_rob = RO_VIPER; net_init(); page = 2;
+    g_strlcpy(cfg_name, "Gast\u00fc", NAMELEN); cfg_rob = RO_ELFI; net_init(); page = 2;
     NCHECK(my_port > 0 && lfd >= 0, "Instanz ist sofort Server (Port %d)", my_port);
     Found *f = NULL;
     #define FIND() do { net_search(); f = NULL; for (int i = 0; i < 4; i++) if (found[i].seen && !strcmp(found[i].name, "Gastgeber")) f = &found[i]; } while (0)
@@ -3420,7 +3419,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     NCHECK(client && me > 0 && P.alive, "Verbinden per IP nach 60 kaputten Verbindungen (Platz %d, %s)", me, who_name(0));
     if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     NCHECK(captured && !strcmp(who_name(me), "Gast\u00fc"), "Name mit Umlaut übertragen: %s", who_name(me));
-    UNTIL(prob[me] == RO_VIPER, 2); NCHECK(prob[0] == RO_RONIN && prob[me] == RO_VIPER, "Beide sehen den gewählten Roboter des anderen (%s, %s)", ROB[prob[0]].name, ROB[prob[me]].name);
+    UNTIL(prob[me] == RO_ELFI, 2); NCHECK(prob[0] == RO_JOHNNY && prob[me] == RO_ELFI, "Beide sehen den gewählte Figur des anderen (%s, %s)", ROB[prob[0]].name, ROB[prob[me]].name);
     int f0; gint64 t0;
     if (mode == 1) goto bomben;
     P.x = 8.5f; P.y = 8.5f; P.yaw = 0; keys[K_W] = TRUE; run_net(.4f); keys[K_W] = FALSE; run_net(.2f);
@@ -3496,15 +3495,15 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
     press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück");
     g_free(cfg_path); cfg_path = NULL;
-    render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Roboterauswahl");
+    render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Figurenauswahl");
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir); render(); shot(dir, "auswahl", 1280, 720);
-    CLICK(R_ROB, .95f); CLICK(R_ROB, .95f); CLICK(R_FOE, .95f); CLICK(R_MAP, .95f); CLICK(R_MAP, .95f); CHECK(cfg_map == MAP_HILLS, "Karte per Maus gewählt"); CHECK(cfg_rob == RO_VIPER && prob[0] == RO_VIPER && cfg_foe == 0, "Roboter per Maus gewählt (%s gegen %s)", ROB[cfg_rob].name, ROB[cfg_foe % NROB].name);
-    sel = M_START; press(GDK_KEY_Left, TRUE); CHECK(cfg_rob == RO_TITAN, "Roboter per Pfeiltaste"); sel = R_FOE; press(GDK_KEY_Left, TRUE); CHECK(cfg_foe == NROB, "Gegner auf Zufall"); press(GDK_KEY_Left, TRUE);
-    cfg_rob = cfg_foe = cfg_map = 0; cfg_load(); CHECK(cfg_rob == RO_TITAN && cfg_foe == RO_BLECHI && cfg_map == MAP_HILLS, "Roboter- und Kartenwahl gespeichert und geladen"); shot(dir, "auswahl2", 1280, 720);
-    g_free(cfg_path); cfg_path = NULL; CLICK(M_START, .5f); CHECK(started && captured && foe == RO_BLECHI && cur_map == MAP_HILLS, "Los geht\u2019s startet die Runde gegen %s (%s)", ROB[foe].name, MAPS[cur_map].name);
+    CLICK(R_ROB, .95f); CLICK(R_ROB, .95f); CLICK(R_FOE, .95f); CLICK(R_MAP, .95f); CLICK(R_MAP, .95f); CHECK(cfg_map == MAP_HILLS, "Karte per Maus gewählt"); CHECK(cfg_rob == RO_ELFI && prob[0] == RO_ELFI && cfg_foe == 0, "Figur per Maus gewählt (%s gegen %s)", ROB[cfg_rob].name, ROB[cfg_foe % NROB].name);
+    sel = M_START; press(GDK_KEY_Left, TRUE); CHECK(cfg_rob == RO_FRED, "Figur per Pfeiltaste"); sel = R_FOE; press(GDK_KEY_Left, TRUE); CHECK(cfg_foe == NROB, "Gegner auf Zufall"); press(GDK_KEY_Left, TRUE);
+    cfg_rob = cfg_foe = cfg_map = 0; cfg_load(); CHECK(cfg_rob == RO_FRED && cfg_foe == RO_JOHNNY && cfg_map == MAP_HILLS, "Figuren- und Kartenwahl gespeichert und geladen"); shot(dir, "auswahl2", 1280, 720);
+    g_free(cfg_path); cfg_path = NULL; CLICK(M_START, .5f); CHECK(started && captured && foe == RO_JOHNNY && cur_map == MAP_HILLS, "Los geht\u2019s startet die Runde gegen %s (%s)", ROB[foe].name, MAPS[cur_map].name);
     set_capture(FALSE); page = 3; cfg_map = MAP_HALL; shot(dir, "auswahl3", 1280, 720); CLICK(M_START, .5f); CHECK(cur_map == MAP_HALL && captured, "Andere Karte in der Pause startet eine neue Runde");
-    set_capture(FALSE); shot(dir, "pause", 1280, 720); CLICK(M_ROBOT, .5f); CHECK(page == 3, "Roboterwechsel in der Pause"); shot(dir, "auswahl3", 1280, 720); int k0 = P.frags = 3; CLICK(M_START, .5f); CHECK(captured && P.frags == k0, "Runde läuft nach dem Wechsel weiter");
-    cfg_foe = NROB; unsigned rs = 0; for (int i = 0; i < 200; i++) { spawn_enemy(); rs |= 1u << foe; } CHECK(rs == (1u << NROB) - 1, "Zufall bringt alle %d Roboter", NROB);
+    set_capture(FALSE); shot(dir, "pause", 1280, 720); CLICK(M_ROBOT, .5f); CHECK(page == 3, "Figurwechsel in der Pause"); shot(dir, "auswahl3", 1280, 720); int k0 = P.frags = 3; CLICK(M_START, .5f); CHECK(captured && P.frags == k0, "Runde läuft nach dem Wechsel weiter");
+    cfg_foe = NROB; unsigned rs = 0; for (int i = 0; i < 200; i++) { spawn_enemy(); rs |= 1u << foe; } CHECK(rs == (1u << NROB) - 1, "Zufall bringt alle %d Figuren", NROB);
     }
     started = captured = TRUE; new_game();
     if (PART("basis")) {
