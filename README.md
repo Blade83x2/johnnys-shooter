@@ -12,6 +12,9 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen 
 ## Was drin ist
 
 - **Vier Karten:** Halle, Wüste (Ruinen und Oase), Berge (Blockhütten zwischen Felsen und Tannen) und Insel (Palmenstrand mit Lagune), dazu „Zufall“. Die Häuser sind begehbar, durch die Fenster kann man schießen und Granaten werfen.
+- **Wind** auf den Außenkarten: Bäume, Büsche und Gras schwanken in Böen, Rauch treibt ab.
+- **Waldboden und Kleintiere**: Erde mit Nadeln, Zweigen und Laub unter den Bäumen, Erdbeerpflanzen mit Früchten und Blüten, Schmetterlinge, die umherfliegen und auf den Pflanzen rasten, dazu vereinzelt Würmer und Maden an den Bäumen.
+- **Erdbeeren stärken**: Wer über eine Pflanze mit Früchten läuft, isst sie und hat 5 Sekunden lang 50 % mehr Angriff und Schutz und springt doppelt so hoch. Die Früchte wachsen nach 3 Minuten nach. Das gilt auch für KI-Gegner und im LAN.
 - **KI-Gegner** in drei Stufen (Leicht, Normal, Schwer): Er patrouilliert, sucht dich, holt sich Medikits, wirft Granaten und legt oder entschärft Bomben.
 - **Zehn Figuren** zur Auswahl. Sie unterscheiden sich nur im Aussehen:
   - Chris, der bärtige Bombenleger
@@ -26,7 +29,7 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen 
   - Johnny, Herr der Dinge
 - **Fünf Waffen:** Sturmgewehr und Pistole hast du von Anfang an. Maschinenpistole, Schrotflinte und Scharfschützengewehr liegen auf der Karte.
 - **Granaten und Bomben** mit zwei Bombenplätzen, A und B.
-- **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server. Du legst fest, wie viele mitspielen und wie viele davon Bots sind.
+- **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server. Du legst 1 bis 7 weitere Plätze fest und besetzt jeden einzeln mit der KI oder einem LAN-Spieler.
 - **Gruppen:** im LAN jeder gegen jeden oder Rot gegen Blau.
 - **Einstellungen** für Ton, Berechnung (GPU oder CPU), Auflösung, Kantenglättung, Texturen, Sichtfeld und Helligkeit.
 
@@ -77,8 +80,9 @@ Wer zuerst **10 Punkte** hat, gewinnt.
 
 1. Alle starten das Spiel in derselben Version. Zum Weitergeben reicht die eine Datei `johnnys-shooter`. Auf dem anderen PC müssen nur GTK 3 und PulseAudio installiert sein.
 2. Einer öffnet **LAN-Spiel → Eigenes Spiel**, stellt die Runde ein und klickt auf **Spiel starten**:
-   - **Teilnehmer insgesamt:** 2 bis 8, Menschen und Bots zusammen.
-   - **davon Bots:** 0 bis einer weniger als alle. Die übrigen Plätze sind für Menschen, du eingeschlossen.
+   - **Plätze neben dir:** 1 bis 7.
+   - **Kacheln darunter:** Ein Klick schaltet den Platz zwischen **KI** und **LAN** um.
+   - Die Karte wächst mit: bis 3 Teilnehmer 24 × 19 Felder, bis 5 sind es 32 × 25, ab 6 sind es 40 × 31.
    - **Spielart:** „Jeder gegen jeden“ (bis 10 Punkte) oder „Rot gegen Blau“ (bis 20 Punkte je Gruppe).
    - **Gruppe der Bots:** ausgeglichen verteilt, alle Rot oder alle Blau.
    - Karte und Stärke der Bots gelten für alle.

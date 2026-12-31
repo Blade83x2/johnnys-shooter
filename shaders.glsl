@@ -12,8 +12,9 @@ layout(std140) uniform Globals {
     vec4 uSite;     // Bombenplätze A und B
     vec4 uHouse[3]; // Mitte x, y, vorhanden
     vec4 uFig[9];   // Figurenschatten: Fuß x, y, Sonne
-    vec4 uLamp[16]; // Deckenlampen x, y
-    vec4 uLampC[16];
+    vec4 uLamp[32]; // Deckenlampen x, y
+    vec4 uLampC[32];
+    vec4 uMap;      // Kartenmaß x, y, Kantenlänge der Schattenkarte
 };
 const float PI = 3.14159265, FAR = 2500., NEAR = .004;
 vec4 project(float D, float S, float Z, float sc, float hor) { return vec4(S * sc * 2. / uView.x, D * (1. - 2. * hor / uView.y) + Z * sc * 2. / uView.y, (D * (FAR + NEAR) - 2. * FAR * NEAR) / (FAR - NEAR), D); }
@@ -40,9 +41,9 @@ void main() { vec3 q = aPos - uCam.xyz; dist = dot(q.xy, uAxes.xy); wp = aPos; n
 in vec3 wp; flat in vec3 nr; flat in float tx; in float dist; out vec4 o;
 void main() {
     vec2 uv = abs(nr.z) > .5 ? wp.xy : vec2(abs(nr.y) > .5 ? wp.x : wp.y, 1. - wp.z / 1.25), gx = dFdx(uv), gy = dFdy(uv), vv = pix() / uView.xy - .5; float vg = 1. - .75 * dot(vv, vv), ao = 1.;
-    vec3 l = texture(uLight, (wp.xy + nr.xy * .1) / vec2(24, 19)).rgb + blast(wp.xy + nr.xy * .1);
+    vec3 l = texture(uLight, (wp.xy + nr.xy * .1) / uMap.xy).rgb + blast(wp.xy + nr.xy * .1);
     if (abs(nr.z) < .5) { ao = .55 + .45 * min(1., min(uv.y, 1. - uv.y) * 7.); if (abs(nr.y) > .5) ao *= .82; }
-    if (nr.z < -.5) for (int i = 0; i < 16; i++) { vec2 d = abs(wp.xy - uLamp[i].xy); float m = max(d.x, d.y), w = fwidth(m); if (uLamp[i].x > 0. && m < .22) { o = vec4((uLampC[i].rgb * 150. + 105.) * mix(1., .2, clamp((m - .17) / w + .5, 0., 1.)) / 255., 1); return; } }
+    if (nr.z < -.5) for (int i = 0; i < 32; i++) { vec2 d = abs(wp.xy - uLamp[i].xy); float m = max(d.x, d.y), w = fwidth(m); if (uLamp[i].x > 0. && m < .22) { o = vec4((uLampC[i].rgb * 150. + 105.) * mix(1., .2, clamp((m - .17) / w + .5, 0., 1.)) / 255., 1); return; } }
     vec4 c = smp(tx, uv, gx, gy); vec3 q = detail(c.rgb * 255., tx, uv, gx, gy, c.a); if (nr.z > .5) q = paintSite(q, wp.xy);
     float t = dist, f = 1. / (1. + t * t * .008), fl = uMisc.x / (1. + t * t * .6), k = (1. - c.a) * f, fg = (1. - f) * 16.;
     o = vec4((q * (c.a + k * (l * ao + fl * vec3(1, .8, .5))) + fg * vec3(.7, .85, 1.3)) * vg / 255., 1);
@@ -95,15 +96,22 @@ void main() { vec3 q = aPos - uRo; n = aNrm; p = aPos; c = aCol; gl_Position = p
 in vec3 n, p; flat in vec4 c; out vec4 o; uniform vec4 uF; uniform vec2 uScHor; uniform vec3 uL; uniform float uHurt, uTs;
 void main() {
     vec2 q = pix(); float s = (q.x - uView.x * .5) / uScHor.x; vec3 rd = vec3(uF.xy + uF.zw * s, (uScHor.y - q.y) / uScHor.x), N = normalize(n), a = abs(N); float il = 1. / length(rd), nv = max(0., -dot(N, rd) * il);
-    float df = .3 + .4 * nv + .35 * max(0., N.z), hz = max(0., (N.z - rd.z * il) * .6 + nv * .3), sp = pow(hz, 8.) * .35; vec3 dx = dFdx(p) * uTs, dy = dFdy(p) * uTs, P = p * uTs + 4.3;
-    bool ux = a.x > a.y && a.x > a.z, vy = a.z >= a.x && a.z >= a.y; float dt = grey(6., vec2(ux ? P.y : P.x, vy ? P.y : P.z), vec2(ux ? dx.y : dx.x, vy ? dx.y : dx.z), vec2(ux ? dy.y : dy.x, vy ? dy.y : dy.z)); if (c.a < .5) { df *= dt; sp *= dt * dt; }
-    o = vec4(c.rgb * (c.a + (1. - c.a) * df * uL) + sp * uL * (1. - c.a) + uHurt * 130. / 255. * vec3(1, .8, .8), 1);
+    float df = .3 + .4 * nv + .35 * max(0., N.z), hz = max(0., (N.z - rd.z * il) * .6 + nv * .3), sp = pow(hz, 8.) * (c.a < 0. ? .042 : .35), e = abs(c.a); vec3 dx = dFdx(p) * uTs, dy = dFdy(p) * uTs, P = p * uTs + 4.3;
+    bool ux = a.x > a.y && a.x > a.z, vy = a.z >= a.x && a.z >= a.y; float dt = grey(6., vec2(ux ? P.y : P.x, vy ? P.y : P.z), vec2(ux ? dx.y : dx.x, vy ? dx.y : dx.z), vec2(ux ? dy.y : dy.x, vy ? dy.y : dy.z)); if (e < .5) { df *= dt; sp *= dt * dt; }
+    o = vec4(c.rgb * (e + (1. - e) * df * uL) + sp * uL * (1. - e) + uHurt * 130. / 255. * vec3(1, .8, .8), 1);
 }
 //@scene_vs
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNrm; layout(location = 2) in uint aMat; layout(location = 3) in vec4 aCol; layout(location = 4) in vec4 iPos; layout(location = 5) in vec4 iA;      // iA: Größe, Tönung, Art (1 Haus, 2 bemoost), Texturversatz
 out vec3 n, p, c; out vec2 wxy; out float ao, dist; flat out int mat; flat out vec4 inst; flat out vec4 sunL;
+uniform vec4 uWind; uniform vec3 uBend;      // Windrichtung x, y, Stärke; Biegung quadratisch, linear, Flattern (wie wind_at() und draw_mesh() in main.c)
 void main() {
-    float cy = cos(iPos.w), sy = sin(iPos.w); mat2 R = mat2(cy, sy, -sy, cy); wxy = R * (aPos.xy * iA.x) + iPos.xy; vec3 q = vec3(wxy, aPos.z * iA.x + iPos.z) - uCam.xyz;
+    float cy = cos(iPos.w), sy = sin(iPos.w); mat2 R = mat2(cy, sy, -sy, cy); wxy = R * (aPos.xy * iA.x) + iPos.xy; float lift = 0.;
+    if (uBend.x + uBend.y > 0.) {
+        float T = uView.w, ph = iPos.x * 1.7 + iPos.y * 2.3, a = .45 + .4 * sin(T * 1.1 - dot(iPos.xy, uWind.xy) * .35) + .35 * sin(T * 2.1 + ph), b = .3 * sin(T * 1.5 + ph * 1.7), h = max(0., aPos.z), k = (uBend.x * h + uBend.y) * h * iA.x;
+        if (aMat >= 8u && aMat <= 11u) { float fl = uBend.z * (aCol.a - .3) * sin(T * 6.3 + aPos.x * 9. + aPos.y * 7. + h * 5. + ph); k += fl; lift = fl * .6; }
+        wxy += (uWind.xy * a + vec2(-uWind.y, uWind.x) * b) * uWind.z * k;
+    }
+    vec3 q = vec3(wxy, aPos.z * iA.x + iPos.z + lift) - uCam.xyz;
     dist = dot(q.xy, uAxes.xy); n = aNrm; p = aPos; c = aCol.rgb * 255.; ao = aCol.a; mat = int(aMat); inst = vec4(cy, sy, iA.y, iA.z); sunL = vec4(uSun.xy * R, uSun.z, iA.w);
     if (mat >= 8 && mat <= 11) { n.x = (.42 + .58 * abs(dot(normalize(aNrm), sunL.xyz))) * (.35 + .65 * ao); c.b *= iA.y; }      // Blätter: Licht je Eckpunkt
     gl_Position = project(dist, dot(q.xy, uAxes.zw), q.z, uView.z, uCam.w);
@@ -156,15 +164,16 @@ void main() { vec2 q = pix(), d = uAxes.xy + uAxes.zw * ((q.x - uView.x * .5) / 
 void main() { vec2 q = vec2(gl_VertexID % 2 * 2 - 1, gl_VertexID / 2 * 2 - 1) * 1500.; gl_Position = project(dot(q, uAxes.xy), dot(q, uAxes.zw), -uCam.z, uView.z, uCam.w); }
 //@ground_fs
 out vec4 o;
-const vec3 SAND[4] = vec3[4](vec3(1), vec3(1.02, .84, .60), vec3(.8, .74, .62), vec3(1.12, 1.04, .84)), GRS[4] = vec3[4](vec3(1), vec3(1, 1, .8), vec3(.92, 1, .82), vec3(1.05, 1.12, .8)), GRV[4] = vec3[4](vec3(1), vec3(1.18, .92, .68), vec3(.92, .86, .76), vec3(1.1, 1.04, .9));
+const vec3 SAND[4] = vec3[4](vec3(1), vec3(1.02, .84, .60), vec3(.8, .74, .62), vec3(1.12, 1.04, .84)), GRS[4] = vec3[4](vec3(1), vec3(1, 1, .8), vec3(.92, 1, .82), vec3(1.05, 1.12, .8)), GRV[4] = vec3[4](vec3(1), vec3(1.18, .92, .68), vec3(.92, .86, .76), vec3(1.1, 1.04, .9)), SOI[4] = vec3[4](vec3(1), vec3(1.08, 1.08, 1.12), vec3(1), vec3(1.08, 1.08, 1.1));
 void main() {
     vec2 q = pix(); float k = max((q.y - uCam.w) / uView.z, 1e-5), d = uCam.z / k; vec2 dir = uAxes.xy + uAxes.zw * ((q.x - uView.x * .5) / uView.z), p = uCam.xy + dir * d;
     float e = d * d / (uCam.z * uView.z); vec2 gx = uAxes.zw * d / uView.z, gy = dir * e; int m = int(uMisc.w); const float s = .42;      // Ableitungen exakt statt aus Nachbarpunkten
-    vec4 g = textureLod(uMix, (p + vec2(20, 22.5)) / 64., 0.); vec3 c = smp(9., p * s, gx * s, gy * s).rgb * 255. * SAND[m], t2;
+    vec4 g = textureLod(uMix, (p + 32. - uMap.xy * .5) / 64., 0.); vec3 c = smp(9., p * s, gx * s, gy * s).rgb * 255. * SAND[m], t2;
     t2 = smp(10., p * s * 1.2, gx * s * 1.2, gy * s * 1.2).rgb * 255.; c = mix(c, t2 * GRS[m], g.r > .01 ? clamp((g.r - .5) * 1.6 + .5 + (t2.g - 100.) * .006 * (1. - abs(2. * g.r - 1.)), 0., 1.) : 0.);
     t2 = smp(11., p * s * 1.1, gx * s * 1.1, gy * s * 1.1).rgb * 255.; c = mix(c, t2 * GRV[m], g.g > .02 ? clamp(g.g * 1.5 - .25 + (t2.g - 120.) * .008 * (1. - abs(2. * g.g - 1.)), 0., 1.) : 0.);
-    c *= grey(12., p * .057, gx * .057, gy * .057) * .3 + .55 + g.a * .3; c = paintSite(min(c, 255.), p);
-    vec2 sh = vec2(1), u = (p + vec2(4, 6.5)) / 32.; if (u.x > 0. && u.y > 0. && u.x < 1. && u.y < 1.) sh = textureLod(uShade, u, 0.).rg;
+    vec3 sh = vec3(1, 1, 0); vec2 u = (p + (uMap.z - uMap.xy) * .5) / uMap.z; if (u.x > 0. && u.y > 0. && u.x < 1. && u.y < 1.) sh = textureLod(uShade, u, 0.).rgb;
+    float so = sh.z; t2 = smp(18., p * s * 1.15, gx * s * 1.15, gy * s * 1.15).rgb * 255.; c = mix(c, t2 * SOI[m], clamp((so - .5) * 1.7 + .5 + (t2.r - 75.) * .006 * (1. - abs(2. * so - 1.)), 0., 1.) * clamp(so * 8., 0., 1.)) * (1. - .22 * so * so);      // Erde und Streu
+    const mat2 RO = mat2(.8, .6, -.6, .8); float dr = (g.a - .5) * .5; c *= (grey(12., p * .057, gx * .057, gy * .057) * .3 + .55 + g.a * .3) * (1. + (grey(12., RO * p * .19, RO * gx * .19, RO * gy * .19) - 1.) * .22) * vec3(1. + dr * .22, 1, 1. - dr * .3); c = paintSite(min(c, 255.), p);
     float la = uMisc.x / (1. + d * d * .6), T = uView.w; for (int i = 0; i < 3; i++) { vec2 h = p - uHouse[i].xy; if (uHouse[i].z > .5 && abs(h.x) < 1.5 && abs(h.y) < 1.5) la += .55 / (1. + .7 * dot(h, h)); }
     vec3 li = uAmb.rgb * sh.y + uSunC.rgb * sh.x * .8 + la * vec3(1, .76, .46) + blast(p) * .6;
     if (g.b > .01) {                                                // Wasser: Wellen, Spiegelung des Himmels, Tiefe, Schaum am Ufer

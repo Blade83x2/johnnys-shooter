@@ -23,13 +23,16 @@
 
 #define PI 3.14159265f
 static int nth = 8;                                                 // Renderthreads
-#define MW 24
-#define MH 19
+#define BW 24                                                       // Grundmaß der Karten; größere Fassungen entstehen in grid_of()
+#define BH 19
+#define MXW 40                                                      // größtes Maß
+#define MXH 31
+static int MW = BW, MH = BH;                                        // Maße der laufenden Karte
 #define CEIL 1.25f
 #define TS 2048
 #define MIPS 10
-#define NT 18
-enum { TX_SAND = 9, TX_GRASS, TX_GRAVEL, TX_ROCK, TX_BARK, TX_CLAY, TX_WOOD, TX_STRAW, TX_WATER };
+#define NT 19
+enum { TX_SAND = 9, TX_GRASS, TX_GRAVEL, TX_ROCK, TX_BARK, TX_CLAY, TX_WOOD, TX_STRAW, TX_WATER, TX_SOIL };
 #define LM 8
 #define EYE 0.62f
 #define WIN_FRAGS 10
@@ -48,7 +51,7 @@ enum { TX_SAND = 9, TX_GRASS, TX_GRAVEL, TX_ROCK, TX_BARK, TX_CLAY, TX_WOOD, TX_
  * l Stamm, t Stumpf, j Krug, B Boot; h Medikit, m Munition, g Granaten, s MP, f Schrotflinte, z Scharfschützengewehr; 1–6 Start, X Bombe, ( Platz A, ) Platz B */
 enum { MAP_HALL, MAP_DESERT, MAP_HILLS, MAP_ISLAND, NMAP };
 enum { HO_CABIN, HO_ADOBE, HO_HUT };
-typedef struct { const char *name, *text; struct { guint8 type, x, y, rot; } house[3]; const char *row[MH]; } MapDef;
+typedef struct { const char *name, *text; struct { guint8 type, x, y, rot; } house[3]; const char *row[BH]; } MapDef;
 static const MapDef MAPS[NMAP] = {
 {"Halle", "Die alte Fabrikhalle", {{0}}, {
     "MMMMMMMMMMMMMMMMMMMMMMMM",
@@ -130,12 +133,76 @@ static const MapDef MAPS[NMAP] = {
     "~~~~..B..z.P..h...3.~~~~",
     "~~~~~~~..h.6..m.~~~~~~~~",
     "~~~~~~~~~~~~~~~~~~~~~~~~"}}};
+/* Fertiger Plan einer Karte in einer der drei Größen. extra: Startpunkte (1) und Fundsachen, die im Umland dazukommen */
+typedef struct { int w, h, n; struct { guint8 type, x, y, rot; } house[3]; char row[MXH][MXW + 1]; struct { char c; guint8 x, y; } extra[24]; } Grid;
+enum { NSIZE = 3 };
+static int map_size, cur_size; static const Grid *cmap;             // gewünschte und geltende Größe, laufender Plan
+static int size_for(int n) { return n <= 3 ? 0 : n <= 5 ? 1 : 2; }  // Teilnehmer -> Größe
+static guint32 gseed; static int grnd(int n) { gseed = gseed * 1664525u + 1013904223u; return (gseed >> 12) % n; }
+static gboolean gfree(const Grid *g, char (*occ)[MXW], int x, int y, int r) {
+    for (int j = y - r; j <= y + r; j++) for (int i = x - r; i <= x + r; i++) if (i < 0 || j < 0 || i >= g->w || j >= g->h || occ[j][i]) return FALSE;
+    return TRUE;
+}
+/* Die große Karte enthält die handgebaute in der Mitte. Ihr Rand fällt weg, das Umland wird mit einzeln stehenden Hindernissen gefüllt: Jedes hat
+ * ringsum freie Felder, dadurch bleibt alles erreichbar. Nur ganze Zahlen und fester Startwert – auf allen Rechnern entsteht dieselbe Karte */
+static const Grid *grid_of(int m, int size) {
+    static Grid G[NMAP][NSIZE]; Grid *g = &G[m][size]; if (g->w) return g;
+    const MapDef *d = &MAPS[m]; const int ox = 4 * size, oy = 3 * size, w = BW + 2 * ox, h = BH + 2 * oy; static char occ[MXH][MXW]; memset(occ, 0, sizeof occ);
+    g->w = w; g->h = h; for (int k = 0; k < 3; k++) if (d->house[k].x) { g->house[k].type = d->house[k].type; g->house[k].x = d->house[k].x + ox; g->house[k].y = d->house[k].y + oy; g->house[k].rot = d->house[k].rot; }
+    for (int j = 0; j < BH; j++) if (strlen(d->row[j]) != BW) g_error("Karte %s, Zeile %d: falsche Länge", d->name, j);
+    if (!size) { for (int j = 0; j < BH; j++) memcpy(g->row[j], d->row[j], BW); return g; }
+    char sea[BH][BW] = {{0}}; if (m == MAP_ISLAND) for (int q = 0; q < BW + BH; q++) for (int j = 0; j < BH; j++) for (int i = 0; i < BW; i++)      // Meer der kleinen Insel, ohne die Lagune
+        if (d->row[j][i] == '~' && (!i || !j || i == BW - 1 || j == BH - 1 || sea[j - 1][i] || sea[j + 1][i] || sea[j][i - 1] || sea[j][i + 1])) sea[j][i] = 1;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+        int a = i - ox, b = j - oy; gboolean in = a >= 0 && b >= 0 && a < BW && b < BH, rim = !i || !j || i == w - 1 || j == h - 1, brim = in && (!a || !b || a == BW - 1 || b == BH - 1); char c = in ? d->row[b][a] : '.';
+        if (m == MAP_ISLAND) {
+            int X = (2 * i + 1 - w) * 1000 / (w - 3), Y = (2 * j + 1 - h) * 1000 / (h - 3); X = X * X / 1000; Y = Y * Y / 1000; int v = X * X / 1000 + Y * Y / 1000 + 90 * ((i / 3 * 7 + j / 3 * 5) % 3 - 1);      // Superellipse mit Buchten
+            if (!in || sea[b][a]) c = v < 1000 ? '.' : '~';
+            if (rim) c = '~';
+        } else if (m == MAP_HALL) {
+            if (brim) c = (b >= 8 && b <= 10) || a == 11 || a == 12 || ((b == 2 || b == 16) && (!a || a == BW - 1)) ? '.' : '#';      // aus der Außenwand wird ein Gebäude mit Türen
+            if (rim) c = 'M';
+        } else { if (brim) c = '.'; if (rim) c = 'O'; }
+        g->row[j][i] = c; occ[j][i] = c != '.' || (in && !brim && !(m == MAP_ISLAND && sea[b][a]));
+    }
+    gseed = 77 + m * 1000 + size;
+    #define RING(x, y) ((x) < ox + 1 || (y) < oy + 1 || (x) >= ox + BW - 1 || (y) >= oy + BH - 1 || m == MAP_ISLAND)
+    #define EXTRA(ch, X_, Y_) do { if (g->n < (int)G_N_ELEMENTS(g->extra)) { g->extra[g->n].c = ch; g->extra[g->n].x = X_; g->extra[g->n++].y = Y_; occ[Y_][X_] = 1; } } while (0)
+    if (size == 2 && m != MAP_HALL) for (int k = 0; k < 4000; k++) {   // drittes Haus
+        int x = 2 + grnd(w - 6), y = 2 + grnd(h - 6); if (!gfree(g, occ, x + 1, y + 1, 2)) continue;
+        g->house[2].type = d->house[0].type; g->house[2].x = x; g->house[2].y = y; g->house[2].rot = grnd(2); for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) occ[y + j][x + i] = 1;
+        int f = g->house[2].rot; occ[y + (f ? -1 : 1)][x + (f ? 1 : -1)] = occ[y + (f ? 3 : 1)][x + (f ? 1 : 3)] = 1; EXTRA('h', x + 1, y + 1); break;
+    }
+    static const guint8 SP[8][2] = {{0, 0}, {2, 2}, {2, 0}, {0, 2}, {1, 0}, {1, 2}, {0, 1}, {2, 1}};      // Startpunkte: Ecken, dann Seitenmitten
+    for (int k = 0; k < size * 4; k++) {
+        int tx = SP[k][0] * (w - 5) / 2 + 2, ty = SP[k][1] * (h - 5) / 2 + 2, bd = 1 << 30, bx = 0, by = 0;
+        for (int j = 1; j < h - 1; j++) for (int i = 1; i < w - 1; i++) { int e = (i - tx) * (i - tx) + (j - ty) * (j - ty); if (e < bd && RING(i, j) && gfree(g, occ, i, j, 0) && g->row[j][i - 1] == '.' && g->row[j][i + 1] == '.' && g->row[j - 1][i] == '.' && g->row[j + 1][i] == '.') { bd = e; bx = i; by = j; } }
+        if (bx) EXTRA('1', bx, by);
+    }
+    for (const char *it = size == 1 ? "hmmg" : "hmmmggsfz"; *it; it++) for (int k = 0, gap = 36; k < 6000; k++) {
+        int x = 1 + grnd(w - 2), y = 1 + grnd(h - 2); gboolean ok = RING(x, y) && gfree(g, occ, x, y, 1); if (k % 500 == 499) gap = gap * 2 / 3;
+        for (int i = 0; i < g->n && ok; i++) { int a = g->extra[i].x - x, b = g->extra[i].y - y; ok = a * a + b * b >= gap; }
+        if (ok) { EXTRA(*it, x, y); break; }
+    }
+    static const char *FILL[NMAP] = {"TB#TB##", "RR##RkKbcj", "TTTTTTRRwltk", "PPPPPRRkbKk"}; const int nf = strlen(FILL[m]);
+    int todo = 0; for (int j = 1; j < h - 1; j++) for (int i = 1; i < w - 1; i++) todo += RING(i, j) && !occ[j][i];
+    todo = todo * 13 / 100;                                         // so dicht wie im handgebauten Teil
+    for (int k = 0; k < 20000 && todo > 0; k++) {
+        int x = 1 + grnd(w - 2), y = 1 + grnd(h - 2), L = 1, v = grnd(2); char c = FILL[m][grnd(nf)]; if (!RING(x, y)) continue;
+        if (c == '#') L = 2 + grnd(3);                              // Mauerstücke
+        gboolean ok = TRUE; for (int i = 0; i < L && ok; i++) ok = gfree(g, occ, x + (v ? 0 : i), y + (v ? i : 0), 1);
+        if (ok) for (int i = 0; i < L; i++) { int a = x + (v ? 0 : i), b = y + (v ? i : 0); g->row[b][a] = c; occ[b][a] = 1; todo--; }
+    }
+    #undef RING
+    #undef EXTRA
+    return g;
+}
 static int cur_map, cfg_map;                                        // cfg_map = NMAP: jede Runde eine andere
 #define OUTSIDE (cur_map != MAP_HALL)
 /* Hindernisse draußen: Kreise (r > 0, Mitte x0/y0) und Quader; je Feld eine Liste */
 typedef struct { float x0, y0, x1, y1, z0, z1, r; } Shape;
-static Shape shp[400]; static int nshp;
-static guint16 cellshp[MH][MW][12]; static guint8 ncell[MH][MW], nav[MH][MW], water[MH][MW], linkd[MH][MW], roofed[MH][MW];      // nav: für die Wegsuche belegt, linkd: offene Nachbarn
+static Shape shp[900]; static int nshp;
+static guint16 cellshp[MXH][MXW][12]; static guint8 ncell[MXH][MXW], nav[MXH][MXW], water[MXH][MXW], linkd[MXH][MXW], roofed[MXH][MXW];      // nav: für die Wegsuche belegt, linkd: offene Nachbarn
 static const int NB[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
 
 typedef struct { float x, y, z; } V3;
@@ -281,7 +348,7 @@ static int eb_first(void) { int o = eb; eb = 0; return o; }
 #define P pl[me]                                                    // der eigene Spieler
 static char pname[MAXP][NAMELEN], feed[4][96]; static float feed_t, over_t; static int winner;
 static gboolean client;                                             // TRUE: spielt auf einem fremden Server
-static int cfg_max = MAXP, cfg_bots = 1, cfg_mode, cfg_team, cfg_bteam;      // LAN: Teilnehmer, davon Bots, 1 = Gruppen, eigene Gruppe und Gruppe der Bots (0 = automatisch)
+static int cfg_ki = 1, cfg_max = MAXP, cfg_bots = 1, cfg_mode, cfg_team, cfg_bteam;      // LAN: Teilnehmer, davon Bots, 1 = Gruppen, eigene Gruppe und Gruppe der Bots (0 = automatisch)
 static gboolean hosting, restart, teams; static guint8 team[MAXP + MAXBOT], want[MAXP]; static int tscore[3];      // Gruppe je Teilnehmer: 0 = keine, 1 = Rot, 2 = Blau
 static const char *TN2[] = {"Automatisch", "Rot", "Blau"};
 static int home_diff;
@@ -296,7 +363,7 @@ static int cfg_rob, cfg_foe = NROB, foes[MAXBOT]; static guint8 prob[MAXP];     
 #define foe foes[eb]
 static void send_names(void);
 static char cfg_name[NAMELEN] = "Spieler", cfg_ip[NAMELEN] = "";
-enum { EV_SHOT = 1, EV_DIE, EV_PICK, EV_SPAWN, EV_ALERT, EV_JOIN, EV_LEAVE, EV_NADE, EV_BOOM, EV_BOMB };
+enum { EV_SHOT = 1, EV_DIE, EV_PICK, EV_SPAWN, EV_ALERT, EV_JOIN, EV_LEAVE, EV_NADE, EV_BOOM, EV_BOMB, EV_BERRY };
 typedef struct { guint8 k, a, b, c; float x, y, z, X, Y, Z; } PACKED Ev;
 static void emit(Ev e);
 static void net_broadcast_event(const Ev *e);
@@ -323,9 +390,19 @@ static gboolean won(int i) { return winner == i || (teams && grp(i) && winner ==
 static gboolean lan(void);
 static void set_capture(gboolean on);
 static void cfg_save(void);
-static Item items[] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 2, 0}, {0, 0, 2, 0},      // Orte setzt set_grid()
+static Item items[32] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 2, 0}, {0, 0, 2, 0},      // Orte setzt set_grid()
                        {0, 0, 10 + W_SMG, 0}, {0, 0, 10 + W_SHOTGUN, 0}, {0, 0, 10 + W_SNIPER, 0}};
-#define NI ((int)G_N_ELEMENTS(items))
+static int nitems = 12;                                             // die ersten zwölf hat jede Karte, der Rest kommt mit der Größe
+#define NI nitems
+/* Erdbeeren: wer darüberläuft, isst sie und ist kurz stärker und zäher. Der Server entscheidet, die Pflanze bleibt stehen, die Früchte wachsen nach */
+#define MAXBERRY 90
+#define BERRY_BACK 180.f                                            // Sekunden, bis die Früchte wieder da sind
+#define BOOST_TIME 5.f
+#define BOOST 1.5f                                                  // Schaden mal BOOST, erlittener Schaden durch BOOST
+typedef struct { float x, y, sc, R; int seed, sit; } Deco;
+static Deco berry[MAXBERRY], fly[72]; static int nberry, nfly; static float berry_t[MAXBERRY], boost_t[MAXP + MAXBOT];
+static int bix(int id) { return is_ki(id) ? MAXP + id - KI : id; }
+static gboolean boosted(int id) { return valid_id(id) && boost_t[bix(id)] > 0; }
 typedef struct { gboolean on; int by; float x, y, z, vx, vy, vz, fuse, acc; } Nade;
 static Nade nades[NNADE];
 enum { B_NONE, B_LYING, B_CARRY, B_PLANTED };
@@ -336,9 +413,9 @@ static float blast_x, blast_y, blast_t, blast_p;
 static gboolean zoom, click;
 static Part parts[2000]; static int pn;
 static Tracer tracers[16]; static int trn;
-static float spawns[6][2];
+static float spawns[16][2]; static int nspawn = 6;
 enum { K_W, K_A, K_S, K_D, K_SHIFT, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_USE, K_N };
-#define NSPAWN ((int)G_N_ELEMENTS(spawns))
+#define NSPAWN nspawn
 static gboolean keys[K_N], trigger, captured, started, over;
 static int diff = 1, page;                                          // page: 0 = Hauptmenü, 1 = Einstellungen, 2 = LAN
 static const char *DN[] = {"Leicht", "Normal", "Schwer"};
@@ -396,7 +473,7 @@ static gboolean clear_line(float x, float y, float x2, float y2) {  // Sichtlini
 }
 static gboolean clear_walk(float x, float y, float x2, float y2) { return OUTSIDE ? cast_out(x, y, x2 - x, y2 - y, 1, 0, 0, TRUE) >= .9999f : clear_line(x, y, x2, y2); }
 static float bullet(float x, float y, float z, float ca, float sa, float dz) {      // Reichweite eines Schusses bis Wand, Boden oder Decke
-    float t = OUTSIDE ? cast_out(x, y, ca, sa, 40, z, dz, FALSE) : cast(x, y, ca, sa, 40, NULL, NULL, NULL);
+    float t = OUTSIDE ? cast_out(x, y, ca, sa, 60, z, dz, FALSE) : cast(x, y, ca, sa, 60, NULL, NULL, NULL);
     if (dz < 0) t = fminf(t, z / -dz); else if (dz > 0 && !OUTSIDE) t = fminf(t, (CEIL - z) / dz);
     return t;
 }
@@ -471,7 +548,7 @@ static void tracer(V3 a, V3 b, gboolean ki) {
 }
 
 /* ------------------------------------------------------------------ KI */
-static int field[MH][MW];
+static int field[MXH][MXW];
 /* Feld, von dem aus die Wegsuche beginnt: neben Baum oder Fels das nächste freie Nachbarfeld */
 static gboolean cell_near(float x, float y, int *cx, int *cy) {
     int X = floorf(x), Y = floorf(y); float bd = 1e9f; *cx = X; *cy = Y; if (!solid(X, Y)) return TRUE;
@@ -519,7 +596,7 @@ static void random_goal(float cx, float cy, float rad) {
     }
 }
 /* Patrouille: systematisch dorthin, wo die KI am längsten nicht hingesehen hat */
-static float seen_at[MH][MW];
+static float seen_at[MXH][MXW];
 static void look_around(void) {
     for (int j = 1; j < MH - 1; j++) for (int i = 1; i < MW - 1; i++) {
         float x = i + .5f - E.x, y = j + .5f - E.y;
@@ -570,15 +647,18 @@ static float bomb_at[3][2];
 static void set_grid(int m) {
     static const float hi[][2] = {{4.5f, 1.5f}, {19.5f, 17.5f}, {11.5f, 9.5f}, {19.5f, 1.5f}, {4.5f, 17.5f}, {1.5f, 9.5f}, {22.5f, 9.5f}, {15.5f, 17.5f}, {15.5f, 9.5f}, {11.5f, 3.5f}, {12.5f, 15.5f}, {8.5f, 1.5f}},
         hs[][2] = {{2.5f, 2.5f}, {21.5f, 16.5f}, {21.5f, 2.5f}, {2.5f, 16.5f}, {11.5f, 1.5f}, {11.5f, 17.5f}}, hb[][2] = {{11.5f, 6.5f}, {12.5f, 12.5f}, {11.5f, 8.5f}}, ho[][2] = {{20.5f, 4.5f}, {3.5f, 13.5f}};
-    cur_map = m; nshp = 0; memset(ncell, 0, sizeof ncell); memset(nav, 0, sizeof nav); memset(water, 0, sizeof water); memset(roofed, 0, sizeof roofed); memset(seen_at, 0, sizeof seen_at);
+    cur_map = m; cur_size = map_size; cmap = grid_of(m, cur_size); MW = cmap->w; MH = cmap->h; nspawn = 6; nitems = 12; const float gx = cmap->w / 2 - BW / 2, gy = (cmap->h - BH) / 2;
+    nshp = 0; memset(ncell, 0, sizeof ncell); memset(nav, 0, sizeof nav); memset(water, 0, sizeof water); memset(roofed, 0, sizeof roofed); memset(seen_at, 0, sizeof seen_at);
     if (m == MAP_HALL) {
-        for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) nav[j][i] = MAPS[m].row[j][i] != '.';
-        for (int i = 0; i < NI; i++) { items[i].x = hi[i][0]; items[i].y = hi[i][1]; }
-        memcpy(spawns, hs, sizeof spawns); memcpy(bomb_at, hb, sizeof bomb_at); memcpy(SITES, ho, sizeof SITES);
+        for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) nav[j][i] = cmap->row[j][i] != '.';
+        for (int i = 0; i < NI; i++) { items[i].x = hi[i][0] + gx; items[i].y = hi[i][1] + gy; }
+        for (int i = 0; i < 6; i++) { spawns[i][0] = hs[i][0] + gx; spawns[i][1] = hs[i][1] + gy; }
+        for (int i = 0; i < 3; i++) { bomb_at[i][0] = hb[i][0] + gx; bomb_at[i][1] = hb[i][1] + gy; }
+        for (int i = 0; i < 2; i++) { SITES[i][0] = ho[i][0] + gx; SITES[i][1] = ho[i][1] + gy; }
     } else {
         int nh = 0, nm = 3, ng = 7, nx = 0;
-        for (int j = 0; j < MH; j++) { if (strlen(MAPS[m].row[j]) != MW) g_error("Karte %s, Zeile %d: falsche Länge", MAPS[m].name, j); for (int i = 0; i < MW; i++) {
-            char c = MAPS[m].row[j][i]; float x = i + .5f, y = j + .5f; int it = -1; nav[j][i] = !!strchr("ORTPc#~KkbwltjB", c);
+        for (int j = 0; j < MH; j++) { for (int i = 0; i < MW; i++) {
+            char c = cmap->row[j][i]; float x = i + .5f, y = j + .5f; int it = -1; nav[j][i] = !!strchr("ORTPc#~KkbwltjB", c);
             #define BOXS(a, b, h) add_shape((Shape){x - (a), y - (b), x + (a), y + (b), 0, h, 0})
             #define DISC(q, h) add_shape((Shape){x, y, 0, 0, 0, h, q})
             switch (c) {
@@ -612,11 +692,17 @@ static void set_grid(int m) {
             if (it >= 0 && it < NI) { items[it].x = x; items[it].y = y; }
         } }
         if (nh != 3 || nm != 7 || ng != 9 || nx != 3) g_error("Karte %s: Fundorte unvollständig", MAPS[m].name);
-        for (int k = 0; k < 3; k++) if (MAPS[m].house[k].x) { int hx = MAPS[m].house[k].x, hy = MAPS[m].house[k].y; house_shapes(hx + 1.5f, hy + 1.5f, MAPS[m].house[k].rot); for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) roofed[hy + j][hx + i] = k + 1; }
+        for (int k = 0; k < 3; k++) if (cmap->house[k].x) { int hx = cmap->house[k].x, hy = cmap->house[k].y; house_shapes(hx + 1.5f, hy + 1.5f, cmap->house[k].rot); for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) roofed[hy + j][hx + i] = k + 1; }
+    }
+    for (int k = 0; k < cmap->n; k++) {
+        const float x = cmap->extra[k].x + .5f, y = cmap->extra[k].y + .5f; const char c = cmap->extra[k].c;
+        if (c == '1') { if (nspawn < (int)G_N_ELEMENTS(spawns)) { spawns[nspawn][0] = x; spawns[nspawn++][1] = y; } }
+        else if (nitems < (int)G_N_ELEMENTS(items)) items[nitems++] = (Item){x, y, c == 'h' ? 0 : c == 'm' ? 1 : c == 'g' ? 2 : 10 + (c == 's' ? W_SMG : c == 'f' ? W_SHOTGUN : W_SNIPER), 0};
     }
     for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) { linkd[j][i] = 0; for (int k = 0; k < 4; k++) { int a = i + NB[k][0], b = j + NB[k][1]; if (!solid(i, j) && !solid(a, b) && (!OUTSIDE || clear_wide(i + .5f, j + .5f, a + .5f, b + .5f))) linkd[j][i] |= 1 << k; } }
 }
 static void set_map(int m);
+static int map_gen;                                                 // zählt Kartenwechsel, damit die Grafikkarte neu lädt
 /* Treffer auf Spieler und Bots: nächster Getroffener entlang des Strahls, sonst -1 */
 static int ray_players(float x, float y, float z0, float ca, float sa, float dz, float *t, int by, gboolean *head) {
     int who = -1;
@@ -677,6 +763,8 @@ static void hurt_enemy(float dmg, int by, int cause) {              // trifft de
     if (E.hp <= 0) { E.alive = FALSE; E.dead_t = 2.5f; lose_target(EID); frag(EID, by, cause); }
 }
 static void hurt(int id, float dmg, int by, int cause) {
+    if (boosted(by)) dmg *= BOOST;
+    if (boosted(id)) dmg /= BOOST;
     if (!is_ki(id)) { hurt_player(id, dmg, by, cause); return; }
     int o = eb; eb = id - KI; hurt_enemy(dmg, by, cause); eb = o;
 }
@@ -781,7 +869,7 @@ static void enemy_shoot(void) {
 static int best_spawn(int self, float jitter) {
     int best = 0; float bd = -1;
     for (int i = 0; i < NSPAWN; i++) {
-        float d = 30;
+        float d = 60;
         EACH_ID(j) { Ent q = ent(j); if (j == self || !q.alive) continue; float e = hypotf(spawns[i][0] - q.x, spawns[i][1] - q.y); if (!friends(self, j) || e < .8f) d = fminf(d, e); }
         d += rr(0, jitter);
         if (d > bd) { bd = d; best = i; }
@@ -979,16 +1067,18 @@ static void sync_bots(gboolean spawn) {
     while (nbots < n) { eb = nbots++; E = (Enemy){0}; foe = NROB - 1 - eb; team[MAXP + eb] = 0; if (spawn) spawn_enemy(); }
     eb = k < nbots ? k : 0; if (o != nbots) send_names();
 }
+static int round_size(void) { return size_for(hosting ? cfg_max : lan() ? 1 + nclients() + nbots : 2); }      // so groß wird die nächste Runde
 static void new_game(void) {
     if (!client) {
         teams = lan() && cfg_mode; tscore[1] = tscore[2] = 0; memset(team, 0, sizeof team); sync_bots(FALSE); want[0] = cfg_team;
         if (started) pl[0].active = TRUE;
         for (int k = 0; k < 2; k++) for (int i = 0; i < MAXP; i++) if (pl[i].active && (want[i] ? 0 : 1) == k) pick_team(i);      // erst alle mit Wunsch, dann der Rest
     }
-    if (!client) { int m = cfg_map < NMAP ? cfg_map : started ? (cur_map + 1 + (int)(rnd() * (NMAP - 1))) % NMAP : cur_map; set_map(m); send_names(); }
+    if (!client) { int m = cfg_map < NMAP ? cfg_map : started ? (cur_map + 1 + (int)(rnd() * (NMAP - 1))) % NMAP : cur_map; map_size = round_size(); set_map(m); send_names(); }
     EACH_BOT { E.frags = 0; E.alive = FALSE; }
     over = FALSE; pn = trn = 0; shake = 0; trigger = FALSE;
     for (int i = 0; i < NI; i++) items[i].t = 0;
+    memset(berry_t, 0, sizeof berry_t); memset(boost_t, 0, sizeof boost_t);
     memset(nades, 0, sizeof nades); blast_t = 0; zoom = click = FALSE; place_bomb();
     if (started) pl[0].active = TRUE;
     for (int i = 0; i < MAXP; i++) { pl[i].frags = 0; pl[i].alive = FALSE; }
@@ -1020,7 +1110,7 @@ static void apply_event(const Ev *e) {
         else if (a == me) { float c = cosf(P.yaw), s = sinf(P.yaw); f = v3(P.x + c * .35f - s * .09f, P.y + s * .35f + c * .09f, P.z + EYE - .07f + .35f * tanf(P.pitch)); }
         else { pl[a].flash = .06f; pl[a].revealed = 2; if (!more) play_at(WP[w].snd, pl[a].x, pl[a].y, .9f); }
         tracer(f, h, is_ki(a));
-        if (!hit && OUTSIDE && hypotf(h.x - f.x, h.y - f.y) > 38) break;     // in den Himmel geschossen
+        if (!hit && OUTSIDE && hypotf(h.x - f.x, h.y - f.y) > 57) break;     // in den Himmel geschossen
         if (!hit) { if (is_ki(a)) spark(h, 7, 1, 1, .45f, .25f, .012f, .35f); else spark(h, 9, 1.1f, 1, .8f, .4f, .012f, .4f); break; }
         if (b != me) spark(h, 12, 1.4f, .4f, .8f, 1, .014f, .45f);
         if (is_ki(b)) bots[b - KI].hurt = 1; else if (b < MAXP) pl[b].hurt = 1;
@@ -1029,7 +1119,9 @@ static void apply_event(const Ev *e) {
         }
         if (a == me) { P.hitmark = .18f; P.headmark = hit == 2; if (!more || hit == 2) play(S_HIT, .7f, .7f); }
         break; }
+    case EV_BERRY: berry_t[b] = BERRY_BACK; boost_t[bix(a)] = BOOST_TIME; if (a == me) play(S_PICK, .8f, .8f); else { Ent q = ent(a); play_at(S_PICK, q.x, q.y, .7f); } break;
     case EV_DIE:
+        boost_t[bix(a)] = 0;
         if (is_ki(a)) bots[a - KI].alive = FALSE; else { pl[a].alive = FALSE; pl[a].dead_t = 2.5f; }
         if (a == me) { trigger = zoom = click = FALSE; play(S_BOOM, .6f, .6f); }
         else {
@@ -1052,6 +1144,7 @@ static void apply_event(const Ev *e) {
         else play_at(S_PICK, items[b].x, items[b].y, .7f);
         break;
     case EV_SPAWN:
+        boost_t[a] = 0;
         pl[a] = (Player){.x = e->x, .y = e->y, .yaw = e->X, .tx = e->x, .ty = e->y, .hp = 100, .mags = {WP[0].mag, WP[1].mag}, .res = {WP[0].start}, .own = 3, .lastw = 1, .nades = 1, .alive = TRUE, .active = TRUE, .frags = pl[a].frags, .epoch = b};
         break;
     case EV_NADE:
@@ -1131,11 +1224,26 @@ static void player_shoot(void) {
     play(w->snd, .7f, .75f);
     if (client) net_send_shot(a, dz); else fire(me, P.x, P.y, P.z, a, dz, P.weapon);
 }
+/* Wind draußen: Böen ziehen in Windrichtung über die Karte. Liefert die Auslenkung an einem Ort (etwa -0,3 bis 1,2 mal Stärke).
+ * Dieselbe Formel steht in shaders.glsl (scene_vs). */
+static const float WIND[4][3] = {{1, 0, 0}, {.94f, .34f, .7f}, {.8f, -.6f, 1}, {-.6f, .8f, 1.15f}};      // je Karte: Richtung, Stärke
+static float wind_t(void) { return fmodf(now_t, 3600); }
+static void wind_at(float x, float y, float *wx, float *wy) {
+    const float *w = WIND[cur_map]; float t = wind_t(), ph = x * 1.7f + y * 2.3f, a = .45f + .4f * sinf(t * 1.1f - (x * w[0] + y * w[1]) * .35f) + .35f * sinf(t * 2.1f + ph), b = .3f * sinf(t * 1.5f + ph * 1.7f);
+    *wx = (w[0] * a - w[1] * b) * w[2]; *wy = (w[1] * a + w[0] * b) * w[2];
+}
 static void update_fx(float dt) {
     now_t += dt; feed_t -= dt;
+    EACH_ID(i) if (boosted(i)) {
+        boost_t[bix(i)] -= dt; Ent q = ent(i);                      // rotes Funkeln zeigt den anderen, wer gestärkt ist
+        if (i != me && q.alive && rnd() < dt * 16) spark(v3(q.x + rr(-.2f, .2f), q.y + rr(-.2f, .2f), q.z + rr(.2f, .75f)), 1, .3f, 1, .25f, .3f, .018f, .5f);
+    }
     for (int i = 0; i < pn; i++) {
         Part *q = &parts[i];
         q->life -= dt; q->vz -= 4 * dt;
+        if (OUTSIDE && q->x > 0 && q->y > 0 && q->x < MW && q->y < MH && !roofed[(int)q->y][(int)q->x]) {      // Rauch treibt stark ab, Funken wenig
+            float wx, wy, k = q->size > .08f ? 2.2f * dt : .5f * dt; wind_at(q->x, q->y, &wx, &wy); q->vx += (wx * 1.6f - q->vx) * k; q->vy += (wy * 1.6f - q->vy) * k;
+        }
         q->x += q->vx * dt; q->y += q->vy * dt; q->z += q->vz * dt;
         if (q->z < .01f) { q->z = .01f; q->vz *= -.4f; q->vx *= .6f; q->vy *= .6f; }
         if (q->life <= 0 || (OUTSIDE ? blocked_at(q->x, q->y, q->z, 0) : solid(q->x, q->y))) { *q = parts[--pn]; i--; }
@@ -1160,6 +1268,7 @@ static void update_fx(float dt) {
         if ((int)(ow / PI) != (int)(q->walk / PI)) { play_at(S_STEP, q->x, q->y, .8f); if (hypotf(q->vx, q->vy) > 3) hear(i, 5); }
     }
 }
+static void jump(void) { if (P.alive && P.z == 0) P.vz = boosted(me) ? 2.475f : 1.75f; }      // mit Erdbeere doppelt so hoch: .47 statt .24, das Netz erlaubt bis .5
 static void update_local(float dt) {
     if (!P.active || !P.alive) return;
     float f = keys[K_W] - keys[K_S], s = keys[K_D] - keys[K_A], l = hypotf(f, s);
@@ -1180,6 +1289,7 @@ static void update_local(float dt) {
     }
     move(&P.x, &P.y, mx, my, .24f);
     P.vz -= 6.5f * dt; P.z += P.vz * dt;
+    if (P.z > .24f && roofed[(int)P.y][(int)P.x]) { P.z = fmaxf(.24f, P.z - 4 * dt); P.vz = fminf(P.vz, 0); }      // unter dem Dach stößt der Kopf an
     if (P.z <= 0) { P.z = 0; P.vz = 0; }
     float v = hypotf(P.vx, P.vy), ow = P.walk;
     if (P.z == 0) P.walk += v * dt * 4;
@@ -1212,6 +1322,10 @@ static void update_world(float dt) {
         EACH_BOT if (it->t <= 0 && E.alive && !it->kind && E.hp < 70 && hypotf(E.x - it->x, E.y - it->y) < .45f) {
             E.hp = fminf(100, E.hp + 50); it->t = 15; emit((Ev){.k = EV_PICK, .a = EID, .b = i});
         }
+    }
+    for (int i = 0; i < nberry; i++) {
+        if (berry_t[i] > 0) { berry_t[i] -= dt; continue; }
+        EACH_ID(j) if (berry_t[i] <= 0) { Ent q = ent(j); if (q.alive && q.z < .2f && hypotf(q.x - berry[i].x, q.y - berry[i].y) < .3f) emit((Ev){.k = EV_BERRY, .a = j, .b = i}); }
     }
     for (int i = 0; i < MAXP; i++) if (pl[i].active && !pl[i].alive && pl[i].dead_t <= 0) spawn_player(i);
     for (int i = 0; i < NNADE; i++) if (nades[i].on && nades[i].fuse <= 0) {
@@ -1246,17 +1360,17 @@ static void update(float dt) {
  * Rahmen: u16 Länge (Typ + Nutzdaten), u8 Typ, Nutzdaten fester Größe. Alles Empfangene wird geprüft. */
 #define PORT_BASE 45454
 #define NPORTS 4
-#define PROTO 6
+#define PROTO 8
 #define MAGIC 0x4E484F4Au
 enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, C_TEAM, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
 typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;      // rob: untere 4 Bit Figur, obere 4 Bit gewünschte Gruppe
 typedef struct { guint8 epoch, weapon, need, flags; float x, y, z, vx, vy, yaw, pitch; } PACKED MState;
 typedef struct { guint8 epoch, weapon; float yaw, dz; } PACKED MShot;
 typedef struct { guint8 id; } PACKED MId;
-typedef struct { char n[MAXP][NAMELEN]; guint8 rob[MAXP], bot[MAXBOT], team[MAXP + MAXBOT], teams, map; } PACKED MNames;
+typedef struct { char n[MAXP][NAMELEN]; guint8 rob[MAXP], bot[MAXBOT], team[MAXP + MAXBOT], teams, map, size, nberry; guint16 berry[MAXBERRY][2]; } PACKED MNames;      // berry: Orte der Erdbeeren in Tausendsteln, damit alle dieselben haben
 typedef struct { guint8 active, alive, frags, reload; float x, y, z, vx, vy, yaw, pitch, hp; } PACKED SPl;
 typedef struct { guint8 alive, frags, state, reload; float x, y, vx, vy, yaw; } PACKED SBot;
-typedef struct { guint8 over, winner, diff, items, items2, bstate, bwho, bactor, nbots, score[2]; float over_t, bx, by, bt, bprog; SPl p[MAXP]; SBot b[MAXBOT]; } PACKED MSnap;
+typedef struct { guint8 over, winner, diff, bstate, bwho, bactor, nbots, score[2]; guint32 items; float over_t, bx, by, bt, bprog; SPl p[MAXP]; SBot b[MAXBOT]; guint8 berry[(MAXBERRY + 7) / 8]; } PACKED MSnap;
 typedef struct { guint32 magic; guint16 ver; guint8 reply, players, max, bots, teams; guint32 inst; guint16 port; char name[NAMELEN]; } PACKED Disc;
 typedef struct { int fd, id; gboolean dead, connecting; guint8 in[8192]; int inl; GByteArray *out; gint64 since, last; } Conn;
 #define NCONN (MAXP + 4)
@@ -1307,7 +1421,7 @@ static void conn_send(Conn *c, guint8 type, const void *p, int len) {
 }
 static void to_all(guint8 type, const void *p, int len) { for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0 && conns[i].id > 0) conn_send(&conns[i], type, p, len); }
 static void net_broadcast_event(const Ev *e) { if (!client) to_all(S_EVENT, e, sizeof *e); }
-static void send_names(void) { MNames m; memcpy(m.n, pname, sizeof m.n); memcpy(m.rob, prob, sizeof m.rob); for (int i = 0; i < MAXBOT; i++) m.bot[i] = foes[i]; memcpy(m.team, team, sizeof team); m.teams = teams; m.map = cur_map; to_all(S_NAMES, &m, sizeof m); }
+static void send_names(void) { MNames m = {0}; memcpy(m.n, pname, sizeof m.n); memcpy(m.rob, prob, sizeof m.rob); for (int i = 0; i < MAXBOT; i++) m.bot[i] = foes[i]; memcpy(m.team, team, sizeof team); m.teams = teams; m.map = cur_map; m.size = cur_size; m.nberry = nberry; for (int i = 0; i < nberry; i++) { m.berry[i][0] = berry[i].x * 1000 + .5f; m.berry[i][1] = berry[i].y * 1000 + .5f; } to_all(S_NAMES, &m, sizeof m); }
 static void net_send_shot(float a, float dz) { MShot m = {P.epoch, P.weapon, a, dz}; conn_send(&up, C_SHOT, &m, sizeof m); }
 
 static void net_send_team(void) { MId m = {cfg_team}; conn_send(&up, C_TEAM, &m, sizeof m); }
@@ -1386,14 +1500,18 @@ static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
     }
     if (type == S_WELCOME && len == 1 && !client) {
         if (d[0] == 0 || d[0] >= MAXP) return FALSE;
-        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); memset(bots, 0, sizeof bots); eb = nbots = 0;
+        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); memset(bots, 0, sizeof bots); eb = nbots = 0; memset(boost_t, 0, sizeof boost_t);
         P.active = TRUE; P.x = bomb_at[2][0]; P.y = bomb_at[2][1]; net_msg[0] = 0; cfg_save(); set_capture(TRUE); return TRUE;
     }
     if (!client) return FALSE;
-    if (type == S_NAMES && len == sizeof(MNames)) { for (int i = 0; i < MAXP; i++) { char t[NAMELEN]; memcpy(t, d + i * NAMELEN, NAMELEN); clean_name(pname[i], t); prob[i] = MIN(d[offsetof(MNames, rob) + i], NROB - 1); } for (int i = 0; i < MAXBOT; i++) foes[i] = MIN(d[offsetof(MNames, bot) + i], NROB - 1); for (int i = 0; i < MAXP + MAXBOT; i++) team[i] = MIN(d[offsetof(MNames, team) + i], 2); teams = !!d[offsetof(MNames, teams)]; set_map(MIN(d[offsetof(MNames, map)], NMAP - 1)); return TRUE; }
+    if (type == S_NAMES && len == sizeof(MNames)) { for (int i = 0; i < MAXP; i++) { char t[NAMELEN]; memcpy(t, d + i * NAMELEN, NAMELEN); clean_name(pname[i], t); prob[i] = MIN(d[offsetof(MNames, rob) + i], NROB - 1); } for (int i = 0; i < MAXBOT; i++) foes[i] = MIN(d[offsetof(MNames, bot) + i], NROB - 1); for (int i = 0; i < MAXP + MAXBOT; i++) team[i] = MIN(d[offsetof(MNames, team) + i], 2); teams = !!d[offsetof(MNames, teams)]; map_size = MIN(d[offsetof(MNames, size)], NSIZE - 1); set_map(MIN(d[offsetof(MNames, map)], NMAP - 1));
+        nberry = MIN(d[offsetof(MNames, nberry)], MAXBERRY);
+        for (int i = 0; i < nberry; i++) { guint16 v[2]; memcpy(v, d + offsetof(MNames, berry) + i * sizeof v, sizeof v); if (berry[i].sc < .5f) { berry[i].sc = 1.2f; berry[i].seed = i * 13 + 1; } berry[i].x = clampf(v[0] / 1000.f, 1, MW - 1); berry[i].y = clampf(v[1] / 1000.f, 1, MH - 1); }
+        return TRUE; }
     if (type == S_EVENT && len == sizeof(Ev)) {
         Ev e; memcpy(&e, d, sizeof e);
         if (!fin_at(&e, offsetof(Ev, x), 6) || (!valid_id(e.a) && !(e.k == EV_BOOM && e.a == NOONE))) return FALSE;      // NOONE: der Bombenleger hat das Spiel verlassen
+        if (e.k == EV_BERRY && e.b >= nberry) return e.b < MAXBERRY;
         if (e.k == EV_PICK ? e.b >= NI : e.k == EV_SPAWN || e.k == EV_JOIN || e.k == EV_LEAVE ? e.a >= MAXP : e.k == EV_NADE ? e.b >= NNADE : e.k == EV_SHOT || e.k == EV_DIE ? (e.k == EV_SHOT && e.c >> 4 >= NW) || (!valid_id(e.b) && e.b != NOONE) : 0) return FALSE;
         e.x = clampf(e.x, 1, MW - 1); e.y = clampf(e.y, 1, MH - 1); e.X = clampf(e.X, -80, 80); e.Y = clampf(e.Y, -80, 80); e.z = clampf(e.z, 0, 8); e.Z = clampf(e.Z, -50, 50);
         apply_event(&e); return TRUE;
@@ -1402,7 +1520,8 @@ static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
         MSnap m; memcpy(&m, d, sizeof m);
         if (!fin_at(&m, offsetof(MSnap, over_t), 1) || m.nbots > MAXBOT) return FALSE;
         over = !!m.over; winner = m.winner; over_t = m.over_t; diff = MIN(m.diff, 2);
-        for (int i = 0; i < NI; i++) items[i].t = (m.items | m.items2 << 8) >> i & 1 ? 0 : 1;
+        for (int i = 0; i < NI; i++) items[i].t = m.items >> i & 1 ? 0 : 1;
+        for (int i = 0; i < nberry; i++) berry_t[i] = m.berry[i / 8] >> i % 8 & 1 ? 0 : 1;
         if (!fin_at(&m, offsetof(MSnap, bx), 4) || m.bstate > B_PLANTED || (!valid_id(m.bwho) && m.bwho != NOONE) || (!valid_id(m.bactor) && m.bactor != NOONE)) return FALSE;
         bomb.state = m.bstate; bomb.who = m.bwho; bomb.actor = m.bactor; bomb.x = clampf(m.bx, 1, MW - 1); bomb.y = clampf(m.by, 1, MH - 1); bomb.t = clampf(m.bt, 0, 60); bomb.prog = clampf(m.bprog, 0, 1);
         nbots = m.nbots; tscore[1] = m.score[0]; tscore[2] = m.score[1];
@@ -1560,7 +1679,8 @@ static void net_send(void) {
         MSnap m = {.over = over, .winner = winner, .diff = diff, .nbots = nbots, .score = {tscore[1], tscore[2]},
             .bstate = bomb.state, .bwho = bomb.who, .bactor = bomb.actor, .bx = bomb.x, .by = bomb.y, .bt = bomb.t, .bprog = bomb.prog, .over_t = over_t};
         for (int i = 0; i < nbots; i++) { const Enemy *q = &bots[i]; m.b[i] = (SBot){q->alive, q->frags, q->state, q->reload > 0, q->x, q->y, q->vx, q->vy, q->yaw}; }
-        for (int i = 0; i < NI; i++) if (items[i].t <= 0) { if (i < 8) m.items |= 1 << i; else m.items2 |= 1 << (i - 8); }
+        for (int i = 0; i < NI; i++) if (items[i].t <= 0) m.items |= 1u << i;
+        for (int i = 0; i < nberry; i++) if (berry_t[i] <= 0) m.berry[i / 8] |= 1 << i % 8;
         for (int i = 0; i < MAXP; i++) { Player *q = &pl[i]; m.p[i] = (SPl){q->active, q->alive, q->frags, (q->reload > 0) | q->weapon << 1, q->x, q->y, q->z, q->vx, q->vy, q->yaw, q->pitch, q->hp}; }
         for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0 && conns[i].id > 0 && conns[i].out->len == 0) conn_send(&conns[i], S_SNAP, &m, sizeof m);
     }
@@ -1578,14 +1698,15 @@ static void step(void) {
 /* ------------------------------------------------------------ Texturen */
 typedef struct { guint8 r, g, b, e; } Tex;                          // e = Eigenleuchten
 static Tex *mip[NT][MIPS];
-static float lm[MH * LM][MW * LM][3];
-static const struct { int x, y; float r, g, b; } lights[] = {
+static float lm[MXH * LM][MXW * LM][3];
+typedef struct { int x, y; float r, g, b; } Light;
+static const Light BL[] = {
     {2, 1, 1, .62f, .3f},   {5, 5, 1, .62f, .3f},   {21, 1, .3f, .65f, 1},  {18, 5, .3f, .65f, 1},
     {2, 17, .3f, .65f, 1},  {5, 13, .3f, .65f, 1},  {21, 17, 1, .62f, .3f}, {18, 13, 1, .62f, .3f},
     {11, 2, .9f, .85f, .75f}, {12, 16, .9f, .85f, .75f}, {11, 9, 1, .3f, .25f}, {5, 9, .8f, .85f, .9f}, {18, 9, .8f, .85f, .9f},
 };
-#define NL ((int)G_N_ELEMENTS(lights))
-static int lamp[MH][MW];
+static Light lights[32]; static int NL;                             // Lampen der Halle in der geltenden Größe
+static int lamp[MXH][MXW];
 
 static float hash2(int x, int y, int s) {
     guint32 h = x * 374761393u + y * 668265263u + s * 2147483647u;
@@ -1700,17 +1821,21 @@ static Mat material(int t, float fu, float fv) {
         r = c * (1 - .1f * st); g = c * (1 - .2f * st); b = c * (1.05f - .38f * st); break; }
     case TX_SAND: {                                                 // Sand: Windrippel, Körner
         float w = fbm(fu, fv, 3, 4, 900) * 5, r = sinf((fv * 26 + w) * 2 * PI), r2 = sinf((fv * 52 + fu * 3 + w * 2) * 2 * PI), gr = hash2(fu * TS, fv * TS, 5), p = sst(.68f, .8f, fbm(fu, fv, 90, 2, 903));
-        h = r * .5f + r2 * .12f + fine * .7f + gr * .25f + p * .4f; c = .72f + (n - .5f) * .2f + r * .025f + (fine - .5f) * .16f + (gr - .5f) * .12f - p * .12f; r = c; return (Mat){h * .55f, c * 1.04f, c * .98f, c * .88f, 0}; }
+        h = r * .5f + r2 * .12f + fine * .7f + gr * .25f + p * .4f; c = .72f + (n - .5f) * .2f + r * .025f + (fine - .5f) * .16f + (gr - .5f) * .12f - p * .12f; r = c * 1.04f; g = c * .98f; b = c * .88f;
+        for (int l = 0; l < 2; l++) { int N = l ? 23 : 71; float X = fu * N, Y = fv * N; int xi = X, yi = Y;      // vereinzelte Kiesel
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { int cx = (xi + i + N) % N, cy = (yi + j + N) % N; float q = hash2(cx, cy, 906 + l); if (q > (l ? .16f : .2f)) continue; float dx = X - xi - i - hash2(cx, cy, 908 + l), dy = (Y - yi - j - hash2(cx, cy, 926 + l)) * 1.3f, d = hypotf(dx, dy) / (.12f + q * (l ? .9f : .6f)); if (d > 1.3f) continue;
+                float in = 1 - sst(.85f, 1, d), t = .42f + .4f * hash2(cx, cy, 928 + l) + (fine - .5f) * .15f, sh = 1 - .28f * (1 - sst(1, 1.3f, d)); r *= sh; g *= sh; b *= sh; r += (t - r) * in; g += (t * .92f - g) * in; b += (t * .82f - b) * in; h += in * sqrtf(fmaxf(0, 1 - d * d)) * 2.4f; } }
+        return (Mat){h * .55f, r, g, b, 0}; }
     case TX_GRASS: {                                                // Waldboden: Moos, Nadeln, Halme
         float gx = .3f + n * .4f, best = 0, tone = 0; r = .20f + n * .14f; g = .22f + n * .13f; b = .10f + n * .05f; h = n + fine * .4f;
         for (int l = 0; l < 3; l++) { int N = 70 + l * 23; float X = fu * N, Y = fv * N; int xi = X, yi = Y;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { int cx = (xi + i + N) % N, cy = (yi + j + N) % N; float a = hash2(cx, cy, 910 + l) * 2 * PI, dx = X - xi - i - hash2(cx, cy, 913 + l), dy = Y - yi - j - hash2(cx, cy, 916 + l), al = dx * cosf(a) + dy * sinf(a), pe = fabsf(-dx * sinf(a) + dy * cosf(a)); if (al < 0 || al > .95f) continue; float k = 1 - sst(.02f, .085f * (1.05f - al), pe); k *= .55f + .45f * al; if (k > best) { best = k; tone = hash2(cx, cy, 919 + l); gx = al; } } }
         gboolean dry = tone > .8f - .2f * n; float q = .3f + .5f * gx + tone * .12f; r += ((dry ? .50f : .30f) * (q + .35f) - r) * best; g += ((dry ? .40f : .46f) * (q + .35f) - g) * best; b += ((dry ? .22f : .15f) * (q + .35f) - b) * best; h += best * 1.4f; return (Mat){h * .5f, r, g, b, 0}; }
     case TX_GRAVEL: {                                               // Kies: Steine in zwei Größen
-        r = g = b = .34f + n * .2f + (fine - .5f) * .2f; h = fine * .5f;
+        r = g = b = .34f + n * .2f + (fine - .5f) * .2f; h = fine * .5f; r *= 1.04f; g *= .90f; b *= .72f;      // Erde in den Fugen
         for (int l = 0; l < 2; l++) { int N = l ? 26 : 64; float X = fu * N, Y = fv * N, d1 = 9, id = 0; int xi = X, yi = Y;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { int cx = (xi + i + N) % N, cy = (yi + j + N) % N; float ra = hash2(cx, cy, 933 + l); if (l && ra < .55f) continue; float dx = X - xi - i - .2f - .6f * hash2(cx, cy, 930 + l), dy = Y - yi - j - .2f - .6f * hash2(cx, cy, 936 + l), a = ra * 9, x = dx * cosf(a) + dy * sinf(a), y = (dy * cosf(a) - dx * sinf(a)) * 1.35f, d = hypotf(x, y) / (.25f + .3f * hash2(cx, cy, 940 + l)); if (d < d1) { d1 = d; id = hash2(cx, cy, 943 + l); } }
-            float in = 1 - sst(.82f, 1, d1), dome = sqrtf(fmaxf(0, 1 - d1 * d1)); c = .42f + id * .32f + (fine - .5f) * .2f; r += (c * 1.02f - r) * in; g += (c - g) * in; b += (c * .97f - b) * in; h += in * dome * (l ? 3.2f : 1.6f); if (d1 > 1) { float s = 1 - .35f * (1 - sst(1, 1.35f, d1)); r *= s; g *= s; b *= s; } }
+            float in = 1 - sst(.82f, 1, d1), dome = sqrtf(fmaxf(0, 1 - d1 * d1)); c = .40f + id * .34f + (fine - .5f) * .2f; const float hu = fmodf(id * 17.3f, 1), wm = hu > .7f ? .16f : hu < .25f ? -.05f : .03f; r += (c * (1.02f + wm) - r) * in; g += (c - g) * in; b += (c * (.97f - wm) - b) * in; h += in * dome * (l ? 3.2f : 1.6f); if (d1 > 1) { float s = 1 - .35f * (1 - sst(1, 1.35f, d1)); r *= s; g *= s; b *= s; } }
         return (Mat){h * .6f, r, g, b, 0}; }
     case TX_ROCK: {                                                 // Fels: Schichtung, Risse
         float w = fbm(fu, fv, 4, 6, 950), cr = 1 - sst(0, .02f, fabsf(fbm(fu, fv, 3, 7, 955) - .5f)), c2 = 1 - sst(0, .012f, fabsf(fbm(fu, fv, 7, 5, 960) - .5f)); cr = fmaxf(cr, c2 * .6f); float ly = fbm(fu, fv, 8, 3, 963); h = w * 4.5f + ly * 1.5f + fine * .9f - cr * 1.8f; r = g = b = (.52f + (w - .5f) * .5f + (fine - .5f) * .22f + (ly - .5f) * .2f) * (1 - .5f * cr); break; }
@@ -1722,6 +1847,17 @@ static Mat material(int t, float fu, float fv) {
         float w = (fbm(fu, fv, 3, 3, 1000) - .5f) * .1f, x = fu + w; x -= floorf(x); float f = stretch(x, fv, 90, 3, 1001) * .5f + stretch(x, fv, 220, 5, 1002) * .3f + stretch(x, fv, 480, 9, 1003) * .2f, cr = sst(.74f, .8f, stretch(x, fv, 60, 7, 1004)); h = f * 1.5f - cr * 1.2f; r = g = b = (.5f + (f - .5f) * .5f + (n - .5f) * .3f) * (1 - .5f * cr); break; }
     case TX_STRAW: {                                                // Stroh: lange Halme in Lagen
         float ly = fmodf(fv * 7 + fbm(fu, fv, 24, 2, 1010) * .5f, 1), f = stretch(fu, fv, 150, 6, 1011) * .5f + stretch(fu, fv, 330, 11, 1012) * .5f; h = f * 3 + ly * 1.5f; r = g = b = (.3f + f * .45f) * (.55f + .6f * ly); break; }
+    case TX_SOIL: {                                                 // Erde unter Bäumen: Humus, Nadeln, Zweige, Blattreste
+        float cl = fbm(fu, fv, 22, 4, 1040), wet = fbm(fu, fv, 3, 3, 1044); c = .15f + cl * .17f + (fine - .5f) * .16f; c *= .8f + wet * .4f; r = c * 1.22f; g = c * .92f; b = c * .64f; h = cl * 4 + fine;
+        for (int l = 0; l < 5; l++) { static const int NN[5] = {13, 21, 64, 83, 107}; const int N = NN[l]; float X = fu * N, Y = fv * N; int xi = X, yi = Y;      // l = 0: Zweige, 1: Blätter, sonst Nadeln
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                int cx = (xi + i + N) % N, cy = (yi + j + N) % N; float q = hash2(cx, cy, 1050 + l); if (q > (l == 0 ? .38f : l == 1 ? .3f : .8f)) continue;
+                float a = hash2(cx, cy, 1056 + l) * 2 * PI, dx = X - xi - i - hash2(cx, cy, 1062 + l), dy = Y - yi - j - hash2(cx, cy, 1068 + l), al = dx * cosf(a) + dy * sinf(a), pe = -dx * sinf(a) + dy * cosf(a), t = hash2(cx, cy, 1074 + l), k;
+                if (l == 1) { float w = .21f * sinf(clampf(al / .62f, 0, 1) * PI); if (al < 0 || al > .62f) continue; k = 1 - sst(w * .85f, w + .01f, fabsf(pe)); float v = 1 - .3f * (1 - sst(0, .02f, fabsf(pe))); c = (.24f + .2f * t) * v; r += (c * 1.5f - r) * k; g += (c * (.8f + .35f * t) - g) * k; b += (c * .45f - b) * k; h += k * 1.6f; continue; }
+                pe += l ? 0 : .05f * sinf(al * 9 + q * 40); if (al < 0 || al > .95f) continue; k = 1 - sst(l ? .025f : .03f, l ? .06f : .055f, fabsf(pe));
+                float rd = 1 - pe * pe * (l ? 200 : 260); c = l ? .22f + .26f * t : (.24f + .12f * t) * clampf(rd, .4f, 1); r += (c * 1.3f - r) * k; g += (c * (l ? .92f : 1) - g) * k; b += (c * (l ? .6f : .8f) - b) * k; h += k * (l ? 1.1f : 3);
+            } }
+        return (Mat){h * .5f, r, g, b, 0}; }
     case TX_WATER: h = fbm(fu, fv, 5, 5, 1020) * 14 + (1 - fabsf(fbm(fu, fv, 7, 4, 1025) * 2 - 1)) * 6; r = g = b = clampf(h / 20, 0, 1); break;
     case 7: {                                                       // Nahdetail Stein: Sandkörner, Poren
         float g1 = fbm(fu, fv, 64, 4, 7), p = sst(.6f, .75f, fbm(fu, fv, 40, 3, 8)), q = sst(.62f, .7f, fbm(fu, fv, 90, 2, 9));
@@ -1790,7 +1926,7 @@ static inline Tex sample(int t, int k, float u, float v) {          // bilinear
 }
 /* Bombenplätze A und B, mit cairo als Schablone vorgezeichnet */
 #define DS 512
-static guint8 decal[2][DS][DS], sitec[MH][MW];
+static guint8 decal[2][DS][DS], sitec[MXH][MXW];
 static void make_decals(void) {
     for (int k = 0; k < 2; k++) {
         cairo_surface_t *q = cairo_image_surface_create(CAIRO_FORMAT_A8, DS, DS); cairo_t *c = cairo_create(q); const char *t = k ? "B" : "A"; cairo_text_extents_t e;
@@ -1809,9 +1945,16 @@ static inline Tex paint_site(Tex c, float x, float y) {
     int a = decal[k][(int)v][(int)u] * 240 >> 8;
     return (Tex){c.r + ((c.r / 3 + 160 - c.r) * a >> 8), c.g + ((c.g / 3 + 70 - c.g) * a >> 8), c.b + ((c.b / 3 + 10 - c.b) * a >> 8), c.e};
 }
-static void make_world(void) {
-    int first = cur_map; make_decals(); load_models(); load_labels(); set_grid(MAP_HALL);
-    static gboolean ok[MH * LM][MW * LM];
+static void make_light(void) {                                       // Lichtkarte der Halle, einmal je Größe
+    static gboolean ok[MXH * LM][MXW * LM];
+    static int done = -1; if (done == cur_size) return;
+    done = cur_size; memset(ok, 0, sizeof ok); memset(lm, 0, sizeof lm); memset(lamp, 0, sizeof lamp); NL = G_N_ELEMENTS(BL); const int gx = (MW - BW) / 2, gy = (MH - BH) / 2;
+    for (int i = 0; i < NL; i++) { lights[i] = BL[i]; lights[i].x += gx; lights[i].y += gy; }
+    if (cur_size) for (int k = 0; k < 14; k++) {                    // Umgang: je vier Lampen oben und unten, drei links und rechts
+        int a = k < 8 ? gx / 2 + (k % 4) * (MW - gx - 1) / 3 : k & 1 ? MW - 1 - gx / 2 : gx / 2, b = k < 8 ? (k < 4 ? gy / 2 : MH - 1 - gy / 2) : gy / 2 + ((k - 8) / 2 + 1) * (MH - gy - 1) / 4, X = 0, Y = 0, bd = 999;
+        for (int j = 1; j < MH - 1; j++) for (int i = 1; i < MW - 1; i++) { int e = (i - a) * (i - a) + (j - b) * (j - b); if (!solid(i, j) && e < bd) { bd = e; X = i; Y = j; } }
+        lights[NL++] = k % 3 == 1 ? (Light){X, Y, .3f, .65f, 1} : k % 3 ? (Light){X, Y, .9f, .85f, .75f} : (Light){X, Y, 1, .62f, .3f};
+    }
     for (int i = 0; i < NL; i++) lamp[lights[i].y][lights[i].x] = i + 1;
     for (int y = 0; y < MH * LM; y++) for (int x = 0; x < MW * LM; x++) {
         if (solid(x / LM, y / LM)) continue;
@@ -1827,7 +1970,7 @@ static void make_world(void) {
         memcpy(lm[y][x], c, sizeof c);
     }
     for (int pass = 0; pass < 3; pass++) {                          // Licht in Wandtexel ausdehnen
-        static gboolean o2[MH * LM][MW * LM]; memcpy(o2, ok, sizeof ok);
+        static gboolean o2[MXH * LM][MXW * LM]; memcpy(o2, ok, sizeof ok);
         for (int y = 0; y < MH * LM; y++) for (int x = 0; x < MW * LM; x++) if (!ok[y][x]) {
             float c[3] = {0}; int n = 0;
             for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
@@ -1840,6 +1983,9 @@ static void make_world(void) {
         }
         memcpy(ok, o2, sizeof ok);
     }
+}
+static void make_world(void) {
+    int first = cur_map; make_decals(); load_models(); load_labels(); set_grid(MAP_HALL); make_light();
     set_map(first);
 }
 static void light_out(float x, float y, float *o);
@@ -1903,7 +2049,7 @@ static void render_world(void) {
         q->t = fmaxf(.02f, cast(cx0, cy0, dx, dy, 60, &side, &mx, &my));
         float hx = cx0 + dx * q->t, hy = cy0 + dy * q->t;
         q->u = side ? hx - floorf(hx) : hy - floorf(hy); q->side = side;
-        char m = MAPS[MAP_HALL].row[clampf(my, 0, MH - 1) == my ? my : 0][clampf(mx, 0, MW - 1) == mx ? mx : 0];
+        char m = cmap->row[clampf(my, 0, MH - 1) == my ? my : 0][clampf(mx, 0, MW - 1) == mx ? mx : 0];
         q->tex = m == '#' ? 0 : m == 'B' ? 1 : m == 'M' ? 2 : 3;
         q->k = lod(q->px = q->t / SC * TS / sqrtf(fmaxf(.05f, fabsf(side ? dy : dx) / hypotf(dx, dy))));
         q->top = HOR - (CEIL - cz0) / q->t * SC; q->bot = HOR + cz0 / q->t * SC;
@@ -1939,8 +2085,9 @@ static void render_world(void) {
 }
 
 /* Körper aus Boxen, Kapseln und Kugeln, pro Pixel exakt geschnitten */
-enum { BOX, CAP, SPH };
-typedef struct { int k; V3 a, b; float r; float cr, cg, cb, e; } Prim;
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"       // Prim.c wird nur bei TRI gesetzt, sonst 0
+enum { BOX, CAP, SPH, TRI };
+typedef struct { int k; V3 a, b; float r; float cr, cg, cb, e; V3 c; } Prim;       // c: dritte Ecke bei TRI
 typedef struct { V3 ro; float fx, fy, rx, ry, hor; float l[3]; float hurt, ts; } Frame;
 
 static gboolean studio;                                             // Auswahlbildschirm: festes Licht statt Hallenlicht
@@ -1954,6 +2101,9 @@ static Frame world_frame(float x, float y, float z, float yaw) {
     f.l[0] += fl + .12f; f.l[1] += fl * .8f + .12f; f.l[2] += fl * .5f + .12f;
     return f;
 }
+static inline V3 vmul(V3 a, float k) { return v3(a.x * k, a.y * k, a.z * k); }
+static inline V3 cross(V3 a, V3 b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+static inline V3 norm(V3 a) { return vmul(a, 1 / sqrtf(dot(a, a) + 1e-12f)); }
 static inline float hit_prim(const Prim *p, V3 ro, V3 rd, V3 *n) {
     if (p->k == BOX) {
         float t0 = -1e9f, t1 = 1e9f; int ax = 0; float sg = 1;
@@ -1967,6 +2117,12 @@ static inline float hit_prim(const Prim *p, V3 ro, V3 rd, V3 *n) {
         if (t0 > t1 || t0 < 0) return -1;
         *n = v3(ax == 0 ? sg : 0, ax == 1 ? sg : 0, ax == 2 ? sg : 0);
         return t0;
+    }
+    if (p->k == TRI) {                                              // dünne Fläche, von beiden Seiten sichtbar
+        V3 e1 = sub(p->b, p->a), e2 = sub(p->c, p->a), h = cross(rd, e2), s = sub(ro, p->a); float det = dot(e1, h); if (fabsf(det) < 1e-12f) return -1;
+        float iv = 1 / det, u = dot(s, h) * iv; if (u < 0 || u > 1) return -1;
+        V3 q = cross(s, e1); float v = dot(rd, q) * iv; if (v < 0 || u + v > 1) return -1;
+        V3 nn = norm(cross(e1, e2)); *n = dot(nn, rd) > 0 ? vmul(nn, -1) : nn; return dot(e2, q) * iv;
     }
     float rr2 = dot(rd, rd); V3 oa = sub(ro, p->a), c = p->a; float t;
     if (p->k == CAP) {
@@ -2000,16 +2156,18 @@ static void draw_prims(const Prim *ps, int n, const Frame *f) {
         float r = p->k == BOX ? 0 : p->r; V3 b = p->k == SPH ? p->a : p->b;
         float lo[3] = {fminf(p->a.x, b.x) - r, fminf(p->a.y, b.y) - r, fminf(p->a.z, b.z) - r};
         float hi[3] = {fmaxf(p->a.x, b.x) + r, fmaxf(p->a.y, b.y) + r, fmaxf(p->a.z, b.z) + r};
-        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f; int behind = 0;
+        if (p->k == TRI) { const float *w = &p->c.x; for (int c = 0; c < 3; c++) { lo[c] = fminf(lo[c], w[c]); hi[c] = fmaxf(hi[c], w[c]); } }
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, cd[8], cs[8], cz[8]; int behind = 0; const float NR = .004f;
+        #define EXT(d, s, z) do { float d_ = (d), sx = W * .5f + (s) / d_ * SC, sy = f->hor - (z) / d_ * SC; x0 = fminf(x0, sx); x1 = fmaxf(x1, sx); y0 = fminf(y0, sy); y1 = fmaxf(y1, sy); } while (0)
         for (int c = 0; c < 8; c++) {
-            float x = (c & 1 ? hi[0] : lo[0]) - f->ro.x, y = (c & 2 ? hi[1] : lo[1]) - f->ro.y, z = (c & 4 ? hi[2] : lo[2]) - f->ro.z;
-            float d = x * f->fx + y * f->fy, s = x * f->rx + y * f->ry;
-            if (d < .004f) { behind++; continue; }
-            float sx = W * .5f + s / d * SC, sy = f->hor - z / d * SC;
-            x0 = fminf(x0, sx); x1 = fmaxf(x1, sx); y0 = fminf(y0, sy); y1 = fmaxf(y1, sy);
+            float x = (c & 1 ? hi[0] : lo[0]) - f->ro.x, y = (c & 2 ? hi[1] : lo[1]) - f->ro.y; cz[c] = (c & 4 ? hi[2] : lo[2]) - f->ro.z; cd[c] = x * f->fx + y * f->fy; cs[c] = x * f->rx + y * f->ry;
+            if (cd[c] < NR) behind++; else EXT(cd[c], cs[c], cz[c]);
         }
         if (behind == 8) continue;
-        if (behind) { x0 = y0 = 0; x1 = W; y1 = H; }
+        if (behind) for (int c = 0; c < 8; c++) for (int b = 1; b < 8; b *= 2) if (!(c & b) && (cd[c] < NR) != (cd[c | b] < NR)) {      // Kanten an der Kameraebene abschneiden, statt das ganze Bild abzusuchen
+            float k = (NR - cd[c]) / (cd[c | b] - cd[c]); EXT(NR, cs[c] + (cs[c | b] - cs[c]) * k, cz[c] + (cz[c | b] - cz[c]) * k);
+        }
+        #undef EXT
         int ax = clampf(x0, 0, W), bx = clampf(x1 + 1, 0, W), ay = clampf(y0, 0, H), by = clampf(y1 + 1, 0, H);
         if (ax >= bx || ay >= by) continue;
         #pragma omp parallel for schedule(static) num_threads(nth) if ((bx - ax) * (by - ay) > 6000)
@@ -2022,6 +2180,7 @@ static void draw_prims(const Prim *ps, int n, const Frame *f) {
                 *z = t;
                 float il = 1 / sqrtf(dot(rd, rd)), nv = fmaxf(0, -dot(nn, rd) * il);
                 float df = .3f + .4f * nv + .35f * fmaxf(0, nn.z), hz = fmaxf(0, (nn.z - rd.z * il) * .6f + nv * .3f), sp = hz * hz; sp *= sp; sp *= sp; sp *= .35f;
+                if (p->k == TRI) sp *= .12f;                        // Blätter und Flügel sind matt
                 if (p->e < .5f) {
                     float ax2 = fabsf(nn.x), ay2 = fabsf(nn.y), az2 = fabsf(nn.z), hx = f->ro.x + rd.x * t, hy = f->ro.y + rd.y * t, hz2 = f->ro.z + rd.z * t;
                     float a = ax2 > ay2 && ax2 > az2 ? hy : hx, b = az2 >= ax2 && az2 >= ay2 ? hy : hz2;
@@ -2065,7 +2224,7 @@ typedef struct { int v[3], call; short y0, y1; guint8 mat, lod; } RTri;
 typedef struct { V3 u, v, n; float u0, v0, tex; int id; } Decal;       // u, v: Modellpunkt -> Bildkoordinate 0..1, n: Blickrichtung im Zeichenrahmen
 typedef struct { Frame f; float sc, ts; int nd; Decal d[3]; V3 sun; float tint, ox, fogk, fogc[3]; guint8 house, moss; } RCall;
 static V3 card_sun; static float card_tint;                         // Licht für Blattkarten, wird je Eckpunkt berechnet
-static RVert *rv; static RTri *rt; static RCall rc_[512]; static int nrv, nrt, nrc, caprv, caprt;
+static RVert *rv; static RTri *rt; static RCall rc_[2048]; static int nrv, nrt, nrc, caprv, caprt;
 
 static void mesh_name(int i, char *b, int n) { if (i < NBASE) g_strlcpy(b, MESHN[i], n); else if (i >= NNAT) g_strlcpy(b, NATN[i - NNAT], n); else g_snprintf(b, n, "%s_%s", ROB[(i - NBASE) / 9].file, LIMBN[(i - NBASE) % 9]); }
 static void load_models(void) {
@@ -2113,16 +2272,25 @@ static const Env ENVS[NMAP] = {{.fd = 0},
     {{.52f, -.50f, .69f}, {.98f, .90f, .74f}, {.43f, .48f, .56f}, {.70f, .79f, .88f}, {.20f, .42f, .76f}, .013f},
     {{-.42f, .56f, .71f}, {1.02f, .95f, .80f}, {.46f, .52f, .59f}, {.72f, .86f, .94f}, {.12f, .42f, .82f}, .008f}};
 static const Env *env = &ENVS[0];
-enum { SKW = 8192, SKH = 1024, SHN = 1024, GWN = 1024 };
-#define SHX 4.f                                                     // Schattenkarte: 32 × 32 Felder ab (-4, -6.5)
-#define SHY 6.5f
+enum { SKW = 8192, SKH = 1024, SHMAX = 1536, GWN = 1024 };
+static int SHN = 1024;                                              // Schattenkarte: 32 × 32 Felder, bei der größten Karte 48 × 48, um die Mitte
+#define SHX (SHN / (2.f * SHR) - MW / 2.f)
+#define SHY (SHN / (2.f * SHR) - MH / 2.f)
+#define GX0 (32 - MW / 2.f)                                         // Bodenkarte: 64 × 64 Felder um die Mitte
+#define GY0 (32 - MH / 2.f)
 #define SHR 32
-static guint32 *sky; static guint8 *shsun, *shamb, (*gmix)[4];      // gmix: Gras, Kies, Wasser, Feinrauschen; 64 × 64 Felder ab (-20, -22.5)
+static guint32 *sky; static guint8 *shsun, *shamb, *soil, (*gmix)[4];      // gmix: Gras, Kies, Wasser, Feinrauschen; 64 × 64 Felder ab (-20, -22.5)
 static guint32 *leaf[4][7];
 extern const guint8 nature_bin[] __asm__("nature_bin"), nature_end[] __asm__("nature_end"), leaves_png[] __asm__("leaves_png"), leaves_end[] __asm__("leaves_end");
 __asm__(".section .rodata\n.balign 16\nnature_bin:\n.incbin \"models/nature.bin\"\nnature_end:\n.byte 0\nleaves_png:\n.incbin \"models/leaves.png\"\nleaves_end:\n.byte 0\n.previous\n");
 typedef struct { int mesh; float x, y, z, yaw, sc, R, tint; guint8 house, moss; } Inst;
-static Inst scn[1400]; static int ninst;
+static Inst scn[6000]; static int ninst;
+/* Wie weit sich ein Modell im Wind biegt: quadratisch und linear mit der Höhe. Häuser, Felsen und Kisten stehen fest. */
+static void wind_bend(int id, float *q, float *l) {
+    *q = id == N_FIR_A || id == N_FIR_B || id == N_FIR_FAR ? .024f : id == N_PALM_A || id == N_PALM_B ? .045f : 0;
+    *l = id == N_GRASS || id == N_GRASS_B ? .2f : id == N_BUSH ? .1f : 0;
+}
+static float sway[7];                                               // für das nächste Modell: Auslenkung x, y (Modellachsen), quadratisch, linear, Flattern, Zeit, Phase
 
 static float nfbm(float x, float y, int oct, int s) { float r = 0, a = .5f, n = 0; for (int i = 0; i < oct; i++, x = x * 2.03f + 7.1f, y = y * 2.03f + 3.7f, a *= .5f) { r += a * noise(x, y, 1 << 20, s + i); n += a; } return r / n; }
 static float ridged(float x, float y, int oct, int s) { float r = 0, a = .5f, n = 0, w = 1; for (int i = 0; i < oct; i++, x = x * 2.07f + 5.3f, y = y * 2.07f + 9.1f, a *= .5f) { float v = 1 - fabsf(2 * noise(x, y, 1 << 20, s + i) - 1); v *= v * w; w = clampf(v * 1.8f, 0, 1); r += a * v; n += a; } return r / n; }
@@ -2225,12 +2393,12 @@ static void blur8(guint8 *d, int n, int r) {                        // zweimal K
 static float hsh(int *k) { return hash2(++*k, 17, 4711); }
 static void put(int id, float x, float y, float yaw, float sc, float tint, float R) { if (ninst < (int)G_N_ELEMENTS(scn)) scn[ninst++] = (Inst){.mesh = id, .x = x, .y = y, .yaw = yaw, .sc = sc, .tint = tint, .R = R * sc, .moss = cur_map == MAP_HILLS}; }
 static void make_outside(void) {
-    int m = cur_map, h = m * 1000; env = &ENVS[m]; ninst = 0;
+    const float area = MW * MH / (float)(BW * BH); int m = cur_map, h = m * 1000; env = &ENVS[m]; ninst = 0;
     gboolean sand = m != MAP_HILLS; const int RA = sand ? N_SROCK_A : N_ROCK_A, CL = sand ? N_SCLIFF_A : N_CLIFF_A;
-    for (int k = 0; k < 3; k++) if (MAPS[m].house[k].x) { put(N_CABIN + MAPS[m].house[k].type, MAPS[m].house[k].x + 1.5f, MAPS[m].house[k].y + 1.5f, MAPS[m].house[k].rot * PI / 2, 1, 1, 2.9f); scn[ninst - 1].house = 1; scn[ninst - 1].moss = 0; }
+    for (int k = 0; k < 3; k++) if (cmap->house[k].x) { put(N_CABIN + cmap->house[k].type, cmap->house[k].x + 1.5f, cmap->house[k].y + 1.5f, cmap->house[k].rot * PI / 2, 1, 1, 2.9f); scn[ninst - 1].house = 1; scn[ninst - 1].moss = 0; }
     for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) {
         float x = i + .5f, y = j + .5f, a = hsh(&h) * 2 * PI, q = hsh(&h), t = .9f + .2f * hsh(&h);
-        switch (MAPS[m].row[j][i]) {
+        switch (cmap->row[j][i]) {
         case 'O': { float ox = i == 0 ? -.3f : i == MW - 1 ? .3f : 0, oy = j == 0 ? -.3f : j == MH - 1 ? .3f : 0; put(CL + (q > .5f), x + ox, y + oy, a, .85f + .35f * hsh(&h), t, 2.7f); break; }
         case 'R': put(RA + (int)(q * 2.99f), x, y, a, .95f + .1f * hsh(&h), t, 1.4f); break;
         case 'T': put(q > .45f ? N_FIR_A : N_FIR_B, x, y, a, .9f + .3f * hsh(&h), t, 4.8f); break;
@@ -2247,15 +2415,15 @@ static void make_outside(void) {
         case 'B': put(N_BOAT, x, y, 0, 1, t, .8f); break;
         }
     }
-    for (int k = 0; k < (m == MAP_HILLS ? 170 : m == MAP_DESERT ? 46 : 16); k++) {     // Umgebung jenseits des Randes
+    for (int k = 0; k < (m == MAP_HILLS ? 170 : m == MAP_DESERT ? 46 : 16) * (MW + MH) / (BW + BH); k++) {     // Umgebung jenseits des Randes
         float a = hsh(&h) * 2 * PI, r = 1.4f + 15 * powf(hsh(&h), 1.3f), x = MW / 2.f + cosf(a) * 40, y = MH / 2.f + sinf(a) * 40, f = fminf((MW / 2.f + r) / fabsf(x - MW / 2.f + 1e-5f), (MH / 2.f + r) / fabsf(y - MH / 2.f + 1e-5f)), q = hsh(&h), sc = .8f + .5f * hsh(&h); x = MW / 2.f + (x - MW / 2.f) * f; y = MH / 2.f + (y - MH / 2.f) * f;
         if (m == MAP_HILLS) put(q > .12f ? N_FIR_FAR : N_CLIFF_A, x, y, a * 7, sc, .85f + .3f * q, 4.8f); else if (m == MAP_DESERT) put(q > .5f ? N_SCLIFF_A + (q > .75f) : N_CACTUS_A, x, y, a * 7, q > .5f ? sc * 1.3f : sc, 1, 3); else if (r > 3) { put(RA + (int)(q * 2.99f), x, y, a * 7, sc * 1.6f, .85f, 1.4f); scn[ninst - 1].z = -.4f * sc; }      // Felsen stehen im Meer
     }
     int solidn = ninst;
-    for (int k = 0; k < (m == MAP_DESERT ? 260 : 1500) && ninst < (int)G_N_ELEMENTS(scn) - 1; k++) {                        // Bewuchs ohne Kollision
+    for (int k = 0; k < (m == MAP_DESERT ? 260 : 1500) * area && ninst < (int)G_N_ELEMENTS(scn) - 1; k++) {                        // Bewuchs ohne Kollision
         float x = -3 + (MW + 6) * hsh(&h), y = -3 + (MH + 6) * hsh(&h), q = hsh(&h), sc = .7f + .6f * hsh(&h); int i = floorf(x), j = floorf(y); gboolean in = i >= 0 && j >= 0 && i < MW && j < MH;
         if (in && (roofed[j][i] || water[j][i] || blocked(x, y, .12f) || site_at(x, y) >= 0)) continue;
-        int u = clampf((x + 20) * 16, 0, GWN - 1), v = clampf((y + 22.5f) * 16, 0, GWN - 1); const guint8 *g = gmix[v * GWN + u]; if (g[2] > 60) continue;
+        int u = clampf((x + GX0) * 16, 0, GWN - 1), v = clampf((y + GY0) * 16, 0, GWN - 1); const guint8 *g = gmix[v * GWN + u]; if (g[2] > 60) continue;
         if (m == MAP_DESERT) { if (q > .55f) { put(N_STONES, x, y, q * 90, sc * .8f, 1, .3f); scn[ninst - 1].tint = 1.25f; } else if (g[0] > 60 || q < .12f) put(N_GRASS, x, y, q * 90, sc, 1.2f, .5f); continue; }
         if (g[0] < 90) { if (q > .93f) put(N_STONES, x, y, q * 90, sc, 1, .3f); continue; }
         put(q > .94f ? N_BUSH : q > .6f ? N_GRASS_B : N_GRASS, x, y, q * 90, sc, .85f + .3f * hsh(&h), .6f);
@@ -2268,16 +2436,30 @@ static void make_outside(void) {
         if (blocked_at(wx, wy, .05f, .02f)) shamb[y * SHN + x] = 60; else if (roofed[j][i]) shamb[y * SHN + x] = 130;
     }
     blur8(shamb, SHN, 4);
+    int *rel = g_new(int, ninst), nrel = 0; for (int i = 0; i < ninst; i++) if ((scn[i].mesh >= N_ROCK_A && scn[i].mesh <= N_SROCK_C) || (scn[i].mesh >= N_FIR_A && scn[i].mesh <= N_CACTUS_B) || scn[i].mesh == N_BUSH || scn[i].mesh == N_STUMP || scn[i].mesh == N_FALLEN) rel[nrel++] = i;
+    #pragma omp parallel for schedule(dynamic, 16)
+    for (int y = 0; y < SHN; y++) for (int x = 0; x < SHN; x++) {   // Erde und Streu: um Bäume, Büsche und Felsen, im Bergwald auch in Flecken dazwischen
+        float wx = (x + .5f) / SHR - SHX, wy = (y + .5f) / SHR - SHY, f = nfbm(wx * 2.3f, wy * 2.3f, 4, 780 + m), v = m == MAP_HILLS ? sst(.52f, .66f, nfbm(wx * .5f, wy * .5f, 4, 790)) * .7f : 0;
+        for (int e = 0; e < nrel; e++) {
+            const Inst *s = &scn[rel[e]]; const int id = s->mesh; float R = id >= N_FIR_A && id <= N_FIR_FAR ? 1.5f : id == N_PALM_A || id == N_PALM_B ? 1.1f : id == N_BUSH || id == N_STUMP || id == N_FALLEN ? .75f : id == N_CACTUS_A || id == N_CACTUS_B ? .55f : id >= N_ROCK_A && id <= N_SROCK_C ? 1.05f : 0;
+            if (!R) continue;
+            R *= s->sc; float dx = wx - s->x, dy = wy - s->y, d = dx * dx + dy * dy; if (d > R * R * 1.7f) continue;
+            v = fmaxf(v, (1 - sst(.35f, 1, sqrtf(d) / R + (f - .5f) * .9f)) * (id >= N_ROCK_A && id <= N_SROCK_C ? .7f : 1));
+        }
+        int i = floorf(wx), j = floorf(wy); if (i >= 0 && j >= 0 && i < MW && j < MH && (roofed[j][i] || water[j][i])) v = 0;
+        soil[y * SHN + x] = clampf(v, 0, 1) * 255;
+    }
+    g_free(rel); blur8(soil, SHN, 1);
 }
 /* Bodenschichten: Gras, Kies/Weg und Wasser mit weichen, unregelmäßigen Rändern */
 static void make_ground(void) {
     int m = cur_map; guint8 *w = g_malloc(GWN * GWN);
-    for (int y = 0; y < GWN; y++) for (int x = 0; x < GWN; x++) { int i = floorf((x + .5f) / 16 - 20), j = floorf((y + .5f) / 16 - 22.5f); w[y * GWN + x] = i < 0 || j < 0 || i >= MW || j >= MH ? (m == MAP_ISLAND ? 255 : 0) : water[j][i] ? 255 : 0; }
+    for (int y = 0; y < GWN; y++) for (int x = 0; x < GWN; x++) { int i = floorf((x + .5f) / 16 - GX0), j = floorf((y + .5f) / 16 - GY0); w[y * GWN + x] = i < 0 || j < 0 || i >= MW || j >= MH ? (m == MAP_ISLAND ? 255 : 0) : water[j][i] ? 255 : 0; }
     guint8 *deep = g_memdup2(w, GWN * GWN); blur8(w, GWN, 5); blur8(deep, GWN, 24);
     #pragma omp parallel for
     for (int y = 0; y < GWN; y++) for (int x = 0; x < GWN; x++) {
-        float wx = (x + .5f) / 16 - 20, wy = (y + .5f) / 16 - 22.5f, n = nfbm(wx * .45f, wy * .45f, 5, 700 + m), f = nfbm(wx * 1.7f, wy * 1.7f, 4, 720 + m), wa = w[y * GWN + x] / 255.f + (f - .5f) * .22f, g = 0, k = 0;
-        float near = 1; if (wx > 0 && wy > 0 && wx < MW && wy < MH) for (int j = MAX(0, (int)wy - 1); j <= MIN(MH - 1, (int)wy + 1); j++) for (int i = MAX(0, (int)wx - 1); i <= MIN(MW - 1, (int)wx + 1); i++) if (strchr("OR#", MAPS[m].row[j][i])) near = fminf(near, fmaxf(0, hypotf(wx - i - .5f, wy - j - .5f) - .3f));
+        float wx = (x + .5f) / 16 - GX0, wy = (y + .5f) / 16 - GY0, n = nfbm(wx * .45f, wy * .45f, 5, 700 + m), f = nfbm(wx * 1.7f, wy * 1.7f, 4, 720 + m), wa = w[y * GWN + x] / 255.f + (f - .5f) * .22f, g = 0, k = 0;
+        float near = 1; if (wx > 0 && wy > 0 && wx < MW && wy < MH) for (int j = MAX(0, (int)wy - 1); j <= MIN(MH - 1, (int)wy + 1); j++) for (int i = MAX(0, (int)wx - 1); i <= MIN(MW - 1, (int)wx + 1); i++) if (strchr("OR#", cmap->row[j][i])) near = fminf(near, fmaxf(0, hypotf(wx - i - .5f, wy - j - .5f) - .3f));
         if (m == MAP_DESERT) { k = sst(.56f, .66f, n) * .8f + (1 - sst(.3f, .8f, near)) * .7f; g = sst(.12f, .3f, wa) * sst(.35f, .55f, f + .1f); }
         else if (m == MAP_HILLS) { float path = fabsf(nfbm(wx * .13f + 3, wy * .13f, 2, 750) - .5f) * 7 + (f - .5f) * .7f; k = (1 - sst(.22f, .5f, path)) + (1 - sst(.2f, .7f, near)) * .6f; g = 1; }
         else { g = sst(.5f, .56f, n * .5f + (1 - deep[y * GWN + x] / 255.f) * .55f + (f - .5f) * .15f - .18f); k = (1 - sst(.2f, .6f, near)) * .4f; }
@@ -2286,15 +2468,42 @@ static void make_ground(void) {
     }
     g_free(w); g_free(deep);
 }
+static inline float soil_at(float x, float y) {
+    float u = (x + SHX) * SHR - .5f, v = (y + SHY) * SHR - .5f; if (u < 0 || v < 0 || u >= SHN - 1 || v >= SHN - 1) return 0;
+    int i = u, j = v; float a = u - i, b = v - j; const guint8 *p = soil + j * SHN + i; return ((p[0] * (1 - a) + p[1] * a) * (1 - b) + (p[SHN] * (1 - a) + p[SHN + 1] * a) * b) / 255;
+}
+/* Erdbeeren in Grüppchen auf grünem Boden, Schmetterlinge an freien Stellen; eigene Zufallsfolge, damit der übrige Bewuchs gleich bleibt */
+static gboolean green_at(float x, float y) {
+    int i = floorf(x), j = floorf(y); if (i < 0 || j < 0 || i >= MW || j >= MH || roofed[j][i] || water[j][i] || blocked(x, y, .16f) || site_at(x, y) >= 0) return FALSE;
+    for (int k = 0; k < NI; k++) if (hypotf(x - items[k].x, y - items[k].y) < .5f) return FALSE;      // Waffensockel und Vorräte bleiben frei
+    const guint8 *g = gmix[(int)((y + GY0) * 16) * GWN + (int)((x + GX0) * 16)]; if (cur_map == MAP_DESERT && soil_at(x, y) > .35f && g[2] < 25) return TRUE;      // Wüste: auch auf der Erde unter den Palmen
+    return g[0] > (cur_map == MAP_DESERT ? 40 : 110) && g[1] < 110 && g[2] < 25;
+}
+static void make_deco(void) {
+    int h = cur_map * 9000 + 77; const float area = MW * MH / (float)(BW * BH); const int nb = (cur_map == MAP_DESERT ? 6 : cur_map == MAP_HILLS ? 23 : 19) * area + .5f, nf = (cur_map == MAP_DESERT ? 8 : cur_map == MAP_HILLS ? 24 : 20) * area; nberry = nfly = 0;
+    for (int k = 0; k < 6000 && nberry < nb; k++) {
+        float x = MW * hsh(&h), y = MH * hsh(&h); int n = 1 + 3 * hsh(&h); if (!green_at(x, y)) continue;
+        for (int q = 0; q < n && nberry < nb; q++) {
+            float a = q * 2.4f, r = q ? .22f + .1f * q : 0, u = x + cosf(a) * r, v = y + sinf(a) * r; gboolean ok = green_at(u, v); for (int i = 0; i < nberry && ok; i++) ok = hypotf(u - berry[i].x, v - berry[i].y) > .2f;
+            float sc = 1.0f + .45f * hsh(&h); if (ok) { berry[nberry] = (Deco){u, v, sc, 0, k * 13 + q * 101 + 1, 0}; nberry++; }
+        }
+    }
+    for (int k = 0; k < 4000 && nfly < nf; k++) {
+        gboolean sit = nberry && hsh(&h) < .7f; const Deco *b = sit ? &berry[(int)(hsh(&h) * nberry) % nberry] : NULL; float x = b ? b->x : 1 + (MW - 2) * hsh(&h), y = b ? b->y : 1 + (MH - 2) * hsh(&h), R = b ? (const float[]){1.3f, .8f, .5f, .35f}[k & 3] : k % 2 ? 1.3f : .8f; gboolean ok = TRUE;      // an engen Plätzen kleinere Kreise
+        for (int i = 0; i < nfly && ok; i++) ok = hypotf(x - fly[i].x, y - fly[i].y) > (b ? .15f : .7f);
+        for (int a = 0; a < 288 && ok; a++) { float r = R * (a / 32 + 1) / 9, u = x + cosf(a * PI / 16) * r, v = y + sinf(a * PI / 16) * r; int i = floorf(u), j = floorf(v); ok = i >= 0 && j >= 0 && i < MW && j < MH && !roofed[j][i] && !blocked(u, v, .08f); }
+        if (ok) { fly[nfly] = (Deco){x, y, b ? b->sc : 1.3f, R, k * 7 + 3, sit}; nfly++; }
+    }
+}
 static void set_map(int m) {
-    static guint8 tried[NT]; static int shown = -1; if (m == shown) return;
-    shown = m;
-    set_grid(m); make_sites();
+    static guint8 tried[NT]; static int shown = -1; if (m + NMAP * map_size == shown) return;
+    shown = m + NMAP * map_size; map_gen++; SHN = map_size == 2 ? SHMAX : 1024;
+    set_grid(m); make_sites(); nberry = nfly = 0;
     if (no_tex) return;
     for (int t = 0; t < NT; t++) if (!tried[t] && ((t >= 6 && t <= 8) || (t < 6) == (m == MAP_HALL))) { make_texture(t); tried[t] = 1; }
-    if (m == MAP_HALL) return;
-    if (!gmix) { gmix = g_malloc(GWN * GWN * 4); shsun = g_malloc(SHN * SHN); shamb = g_malloc(SHN * SHN); load_nature(); }
-    make_ground(); make_outside(); make_sky(m);
+    if (m == MAP_HALL) { make_light(); return; }
+    if (!gmix) { gmix = g_malloc(GWN * GWN * 4); shsun = g_malloc(SHMAX * SHMAX); shamb = g_malloc(SHMAX * SHMAX); soil = g_malloc(SHMAX * SHMAX); load_nature(); }
+    make_ground(); make_outside(); make_deco(); make_sky(m);
 }
 static inline void sun_at(float x, float y, float *sn, float *am) {
     float X = (x + SHX) * SHR - .5f, Y = (y + SHY) * SHR - .5f; if (X < 0 || Y < 0 || X >= SHN - 1.01f || Y >= SHN - 1.01f) { *sn = *am = 1; return; }
@@ -2303,16 +2512,13 @@ static inline void sun_at(float x, float y, float *sn, float *am) {
 }
 static inline float lamp_at(float x, float y) {                     // Laterne in der Hütte
     int i = floorf(x), j = floorf(y); if (i < 0 || j < 0 || i >= MW || j >= MH || !roofed[j][i]) return 0;
-    int k = roofed[j][i] - 1; float dx = x - MAPS[cur_map].house[k].x - 1.5f, dy = y - MAPS[cur_map].house[k].y - 1.5f; return .55f / (1 + .7f * (dx * dx + dy * dy));
+    int k = roofed[j][i] - 1; float dx = x - cmap->house[k].x - 1.5f, dy = y - cmap->house[k].y - 1.5f; return .55f / (1 + .7f * (dx * dx + dy * dy));
 }
 static void light_out(float x, float y, float *o) {
     float sn, am, la = lamp_at(x, y); sun_at(x, y, &sn, &am);
     for (int k = 0; k < 3; k++) o[k] = env->am[k] * (.35f + .65f * am) * .95f + env->sc[k] * sn * .62f + la * (const float[]){1, .76f, .46f}[k];
 }
 static inline V3 vadd(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
-static inline V3 vmul(V3 a, float k) { return v3(a.x * k, a.y * k, a.z * k); }
-static inline V3 cross(V3 a, V3 b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
-static inline V3 norm(V3 a) { return vmul(a, 1 / sqrtf(dot(a, a) + 1e-12f)); }
 static inline V3 xf_dir(const Xf *m, V3 p) { return vadd(vadd(vmul(m->x, p.x), vmul(m->y, p.y)), vmul(m->z, p.z)); }
 static inline V3 xf_pt(const Xf *m, V3 p) { return vadd(xf_dir(m, p), m->t); }
 /* Schriftzüge eines Körperteils vorbereiten; gespiegelte linke Glieder bekommen lesbare statt spiegelverkehrte Schrift */
@@ -2358,6 +2564,11 @@ static void draw_mesh(int id, const Xf *m, const Frame *f, const float *team, co
     for (int i = 0; i < q->nv; i++) {
         const MVert *s = &q->v[i]; RVert *o = &rv[base + i];
         V3 p = sub(xf_pt(m, v3(s->p[0], s->p[1], s->p[2])), f->ro), n = vadd(vadd(vmul(nx, s->n[0]), vmul(ny, s->n[1])), vmul(nz, s->n[2]));
+        if (sway[2] + sway[3] > 0) {
+            float h = fmaxf(0, s->p[2]), b = (sway[2] * h + sway[3]) * h * scale;
+            if (s->mat >= 8 && s->mat <= 11) { float fl = sway[4] * (s->ao / 255.f - .3f) * sinf(sway[5] * 6.3f + s->p[0] * 9 + s->p[1] * 7 + h * 5 + sway[6]); b += fl; p.z += fl * .6f; }
+            p.x += sway[0] * b; p.y += sway[1] * b;
+        }
         float D = p.x * f->fx + p.y * f->fy, Sd = p.x * f->rx + p.y * f->ry; dep[i] = D;
         if (D > near) PROJ(o, D, Sd, p.z); else { o->x = Sd; o->y = p.z; }
         n = norm(n); o->n[0] = n.x; o->n[1] = n.y; o->n[2] = n.z; memcpy(o->p, s->p, 12);
@@ -2539,7 +2750,7 @@ static void draw_scenery(void) {
     static int ord[G_N_ELEMENTS(scn)]; static float key[G_N_ELEMENTS(scn)]; int n = 0; float tw = W * .5f / SC, q = sqrtf(1 + tw * tw);
     for (int i = 0; i < ninst; i++) {
         const Inst *s = &scn[i]; float dx = s->x - cx0, dy = s->y - cy0, d = dx * cfx + dy * cfy, l = fabsf(dx * crx + dy * cry); gboolean small = s->mesh >= N_STONES && s->mesh <= N_BUSH;
-        if (d < -s->R || l - s->R * q > d * tw || (small && d > (zoom ? 22 : 13) * (.6f + s->sc * .4f)) || n >= 500) continue;
+        if (d < -s->R || l - s->R * q > d * tw || (small && d > (zoom ? 22 : 13) * (.6f + s->sc * .4f)) || n >= (int)G_N_ELEMENTS(rc_) - 40) continue;
         int k = n++; while (k > 0 && key[k - 1] > d) { key[k] = key[k - 1]; ord[k] = ord[k - 1]; k--; }     // vorn zuerst: verdeckte Punkte entfallen
         key[k] = d; ord[k] = i;
     }
@@ -2548,7 +2759,9 @@ static void draw_scenery(void) {
         f.ro = v3(dx * c + dy * v, -dx * v + dy * c, cz0 - s->z); f.fx = cfx * c + cfy * v; f.fy = -cfx * v + cfy * c; f.rx = crx * c + cry * v; f.ry = -crx * v + cry * c;
         Xf m = xf_at(v3(0, 0, 0), s->sc); int id = s->mesh; if (key[i] > 10 && (id == N_FIR_A || id == N_FIR_B)) id = N_FIR_FAR;
         for (int k = 0; k < 3; k++) f.l[k] = env->am[k] + env->sc[k] * .5f;
-        card_sun = v3(env->sun.x * c + env->sun.y * v, -env->sun.x * v + env->sun.y * c, env->sun.z); card_tint = s->tint; int call = nrc; draw_mesh(id, &m, &f, WHITE3, WHITE3); if (nrc == call) break;
+        card_sun = v3(env->sun.x * c + env->sun.y * v, -env->sun.x * v + env->sun.y * c, env->sun.z); card_tint = s->tint; int call = nrc;
+        float wx, wy; wind_at(s->x, s->y, &wx, &wy); sway[0] = wx * c + wy * v; sway[1] = -wx * v + wy * c; wind_bend(id, &sway[2], &sway[3]); sway[4] = sway[3] > 0 ? .02f : .05f; sway[5] = wind_t(); sway[6] = s->x * 1.7f + s->y * 2.3f;
+        draw_mesh(id, &m, &f, WHITE3, WHITE3); sway[2] = sway[3] = 0; if (nrc == call) break;
         RCall *r = &rc_[call]; r->sun = card_sun; float fk = fog_of(fmaxf(0, key[i])); r->fogk = 1 - fk; for (int k = 0; k < 3; k++) r->fogc[k] = env->fog[k] * 255 * fk; r->tint = s->tint; r->house = s->house; r->moss = s->moss; r->ox = fmodf(s->x * 3.7f + s->y * 1.3f, 5) + 5;
     }
     flush_meshes();
@@ -2556,14 +2769,16 @@ static void draw_scenery(void) {
 static inline void sampf(int t, float px, float x, float y, float s, float *c) { x *= s; y *= s; Tex q = sample(t, lod(px * s), x - floorf(x), y - floorf(y)); c[0] = q.r; c[1] = q.g; c[2] = q.b; }
 static guint32 ground_px(float x, float y, float d, float fpx, float dx, float dy) {      // dx, dy: Blickstrahl je Tiefeneinheit
     static const float SAND[NMAP][3] = {{0}, {1.02f, .84f, .60f}, {.8f, .74f, .62f}, {1.12f, 1.04f, .84f}}, GRS[NMAP][3] = {{0}, {1.0f, 1.0f, .8f}, {.92f, 1, .82f}, {1.05f, 1.12f, .8f}}, GRV[NMAP][3] = {{0}, {1.18f, .92f, .68f}, {.92f, .86f, .76f}, {1.1f, 1.04f, .9f}};
-    float U = clampf((x + 20) * 16 - .5f, 0, GWN - 1.01f), V = clampf((y + 22.5f) * 16 - .5f, 0, GWN - 1.01f), g[4], c[3], q[3], sn, am; int ui = U, vi = V; float fu = U - ui, fv = V - vi; const guint8 *p = gmix[vi * GWN + ui], *r = p + GWN * 4;
+    float U = clampf((x + GX0) * 16 - .5f, 0, GWN - 1.01f), V = clampf((y + GY0) * 16 - .5f, 0, GWN - 1.01f), g[4], c[3], q[3], sn, am; int ui = U, vi = V; float fu = U - ui, fv = V - vi; const guint8 *p = gmix[vi * GWN + ui], *r = p + GWN * 4;
     for (int k = 0; k < 4; k++) g[k] = ((p[k] * (1 - fu) + p[k + 4] * fu) * (1 - fv) + (r[k] * (1 - fu) + r[k + 4] * fu) * fv) / 255;
     const int m = cur_map; float wet = g[2]; const float s = .42f;
     if (wet > .92f) { c[0] = c[1] = c[2] = 90; goto light; }        // tiefes Wasser: Grund ist unsichtbar
     if (g[0] < .99f) { sampf(TX_SAND, fpx, x, y, s, c); for (int k = 0; k < 3; k++) c[k] *= SAND[m][k]; } else c[0] = c[1] = c[2] = 128;
     if (g[0] > .01f) { sampf(TX_GRASS, fpx, x, y, s * 1.2f, q); float w = clampf((g[0] - .5f) * 1.6f + .5f + (q[1] - 100) * .006f * (1 - fabsf(2 * g[0] - 1)), 0, 1); for (int k = 0; k < 3; k++) c[k] += (q[k] * GRS[m][k] - c[k]) * w; }
     if (g[1] > .02f) { sampf(TX_GRAVEL, fpx, x, y, s * 1.1f, q); float w = clampf(g[1] * 1.5f - .25f + (q[1] - 120) * .008f * (1 - fabsf(2 * g[1] - 1)), 0, 1); for (int k = 0; k < 3; k++) c[k] += (q[k] * GRV[m][k] - c[k]) * w; }
-    { float n = grey(TX_ROCK, fpx * .057f, x * .057f, y * .057f) * .3f + .55f + g[3] * .3f; for (int k = 0; k < 3; k++) c[k] *= n; }      // großflächige Unterschiede verbergen die Kachelung
+    static const float SOI[NMAP][3] = {{0}, {1.08f, 1.08f, 1.12f}, {1, 1, 1}, {1.08f, 1.08f, 1.1f}}; float so = soil_at(x, y);
+    if (so > .01f) { sampf(TX_SOIL, fpx, x, y, s * 1.15f, q); float w = clampf((so - .5f) * 1.7f + .5f + (q[0] - 75) * .006f * (1 - fabsf(2 * so - 1)), 0, 1) * clampf(so * 8, 0, 1), dk = 1 - .22f * so * so; for (int k = 0; k < 3; k++) c[k] = (c[k] + (q[k] * SOI[m][k] - c[k]) * w) * dk; }
+    { float n = grey(TX_ROCK, fpx * .057f, x * .057f, y * .057f) * .3f + .55f + g[3] * .3f, rx = x * .8f - y * .6f, ry = x * .6f + y * .8f, n2 = grey(TX_ROCK, fpx * .19f, rx * .19f, ry * .19f) - 1, dr = (g[3] - .5f) * .5f; n *= 1 + n2 * .22f; c[0] *= n * (1 + dr * .22f); c[1] *= n; c[2] *= n * (1 - dr * .3f); }      // großflächige Unterschiede verbergen die Kachelung: hell und trocken, dunkel und feucht
     int ix = floorf(x), iy = floorf(y); if (ix >= 0 && iy >= 0 && ix < MW && iy < MH && sitec[iy][ix]) { Tex e = paint_site((Tex){fminf(c[0], 255), fminf(c[1], 255), fminf(c[2], 255), 0}, x, y); c[0] = e.r; c[1] = e.g; c[2] = e.b; }
 light:
     sun_at(x, y, &sn, &am); const float la = lamp_at(x, y), fl = flashl / (1 + d * d * .6f); float li[3]; for (int k = 0; k < 3; k++) li[k] = env->am[k] * am + env->sc[k] * sn * .8f + (la + fl) * (const float[]){1, .76f, .46f}[k];
@@ -2686,6 +2901,113 @@ static gboolean visible(float x, float y, float R) {
     float ox = -dy / l * R, oy = dx / l * R;
     for (int i = -2; i <= 2; i++) { float a = x + ox * i / 2, b = y + oy * i / 2; if (solid(a, b) || clear_line(cx0, cy0, a, b)) return TRUE; }
     return FALSE;
+}
+/* Würmer und Maden an Tannen, Palmen und Baumstümpfen. Reine Zierde: Ort und Bewegung folgen allein aus Baum und Zeit. */
+static Prim bug[512]; static int nbug;
+static void bug_cap(V3 a, V3 b, float r, float cr, float cg, float cb) { if (nbug < (int)G_N_ELEMENTS(bug)) bug[nbug++] = (Prim){CAP, a, b, r, cr, cg, cb, .06f}; }
+static float tri(float v) { v = fmodf(v, 2); return v < 1 ? v : 2 - v; }
+/* Punkt auf der Rinde in Höhe z (Welt, relativ zum Baumfuß), out = Abstand von der Rinde */
+static V3 bark_pt(const Inst *s, float z, float a, float out) {
+    float zl = z / s->sc, r, cx = 0, cy = 0, bq, bl, wx, wy; int id = s->mesh;
+    if (id == N_PALM_A || id == N_PALM_B) { float le = id == N_PALM_A ? .5f : -.28f, h = id == N_PALM_A ? 2.7f : 2.1f, t = clampf((zl + .04f) / h, 0, 1); cx = le * powf(t, 2.2f); cy = .12f * sinf(t * 2.5f) * le; r = .13f - .06f * t + .05f * fmaxf(0, 1 - t * 8); }
+    else if (id == N_STUMP) r = .165f;
+    else { float h = id == N_FIR_A ? 4.6f : 3.6f; r = zl < .12f ? .17f - (zl + .05f) / .17f * .055f : .115f - .04f * (zl - .12f) / (h * .5f - .12f); }
+    float c = cosf(s->yaw), v = sinf(s->yaw); r = r * s->sc + out; wind_bend(id, &bq, &bl); wind_at(s->x, s->y, &wx, &wy); bq *= zl * zl * s->sc;
+    return v3((cx * c - cy * v) * s->sc + wx * bq + cosf(a) * r, (cx * v + cy * c) * s->sc + wy * bq + sinf(a) * r, z);
+}
+static void draw_worm(const Inst *s, int k, float h0, float h1) {
+    enum { SEG = 9 }; V3 p[SEG + 1]; const float t = now_t, sp = .010f + .006f * h0, ph = h1 * 40, R = .0075f + .003f * h0; gboolean up = k == 0 && s->mesh != N_STUMP;
+    for (int i = 0; i <= SEG; i++) {
+        float st = i * .021f + .0035f * sinf(t * 2.6f - i * .9f + ph), w = .011f * sinf(i * 1.05f - t * 2.1f + ph);      // zieht sich zusammen und streckt sich
+        if (up) { float q = t * sp * 1.6f + ph, dir = fmodf(q, 2) < 1 ? 1 : -1; p[i] = bark_pt(s, .16f + .5f * tri(q) - dir * st * .8f, h1 * 6.28f + w * 7 + st * 1.4f, R * .75f); }
+        else { float rr_ = .27f + .22f * h0 + (k & 1 ? .1f : 0), a = h1 * 6.28f + (k & 1 ? 1 : -1) * (t * sp / rr_ - st / rr_); rr_ += w + .05f * sinf(a * 3 + ph); p[i] = v3(cosf(a) * rr_ * s->sc, sinf(a) * rr_ * s->sc, R * .8f + fmaxf(0, .006f * sinf(i * .9f - t * 2.6f + ph))); }
+    }
+    for (int i = 0; i < SEG; i++) { float e = i == 0 || i == SEG - 1 ? .68f : 1, b = i & 1 ? .93f : 1; gboolean belt = i == 2 || i == 3; bug_cap(p[i], p[i + 1], R * e * (belt ? 1.14f : 1), (belt ? .80f : .62f) * b, (belt ? .48f : .32f) * b, (belt ? .40f : .27f) * b); }
+}
+static void draw_maggot(V3 c, V3 dir, V3 nrm, float h) {            // Made: hell, dick, mit dunklem Kopf
+    float t = now_t * (3 + 2 * h) + h * 50, l = .0085f * (1 + .35f * sinf(t)), r = .0068f + .002f * h; V3 sd = cross(nrm, dir), d = norm(vadd(dir, vmul(sd, .6f * sinf(t * .5f)))), a = vadd(c, vmul(d, -l)), b = vadd(vadd(c, vmul(d, l)), vmul(nrm, .003f * fmaxf(0, sinf(t))));
+    bug_cap(a, c, r, 1.0f, .90f, .62f); bug_cap(c, b, r * .86f, 1.05f, .96f, .70f); V3 e = vadd(b, vmul(d, r * .7f)); bug_cap(e, vadd(e, vmul(d, .001f)), r * .42f, .28f, .15f, .08f);
+}
+static void draw_bug(float x, float y, float z) { Frame f = world_frame(x, y, z, 0); f.l[0] = f.l[0] * 1.25f + .10f; f.l[1] = f.l[1] * 1.15f + .08f; f.l[2] = f.l[2] * .95f + .05f; draw_prims(bug, nbug, &f); }
+static void draw_bugs(void) {
+    if (!OUTSIDE) return;
+    for (int i = 0; i < ninst; i++) {
+        const Inst *s = &scn[i]; const int id = s->mesh; float d = hypotf(s->x - cx0, s->y - cy0), far = zoom ? 14 : 5.5f;
+        if (!(id == N_FIR_A || id == N_FIR_B || id == N_PALM_A || id == N_PALM_B || id == N_STUMP) || d > far || !visible(s->x, s->y, .75f)) continue;
+        int h = i * 37 + 5000; nbug = 0;
+        const float has = hsh(&h); const int nest = hsh(&h) < .35f;      // nur wenige Bäume sind befallen
+        if (has < .5f) { float h0 = hsh(&h), h1 = hsh(&h); draw_worm(s, has < .2f ? 0 : 1, h0, h1); }
+        for (int n = 0; n < nest; n++) {                            // ein Nest: faule Stelle in der Rinde, Maden wimmeln darauf und darunter
+            float w = hsh(&h) * 1.2f + n * PI + s->yaw, z = id == N_STUMP ? .12f : .26f + .3f * hsh(&h); 
+            for (int k = -1; k <= 1; k++) { V3 q = bark_pt(s, z + k * .028f, w + k * .06f, -.041f); if (nbug < (int)G_N_ELEMENTS(bug)) bug[nbug++] = (Prim){SPH, q, q, .049f - .003f * abs(k), .22f, .14f, .08f, 0}; }
+            for (int k = 3; k < 8; k++) {
+                float q = hsh(&h), v = hsh(&h), y = hsh(&h), t = now_t * (.25f + .3f * q) + y * 30;
+                if (k < 7) { float az = w + (v - .5f) * .42f + .05f * sinf(t), zz = z + (y - .5f) * .1f + .012f * cosf(t * 1.3f); V3 c = bark_pt(s, zz, az, .009f), nr = v3(cosf(az), sinf(az), 0), tg = v3(-nr.y, nr.x, 0); float r = q * 6.28f + .8f * sinf(t * .7f); draw_maggot(c, vadd(vmul(tg, cosf(r)), v3(0, 0, sinf(r))), nr, q); }
+                else { float az = w + (v - .5f) * .9f, rr_ = .22f + .14f * y; V3 c = bark_pt(s, .0f, az, rr_ - .12f); c.z = .0065f; float r = q * 6.28f + sinf(t); draw_maggot(c, v3(cosf(r), sinf(r), 0), v3(0, 0, 1), q); }
+            }
+        }
+        if (nbug) draw_bug(s->x, s->y, s->z);
+    }
+}
+static void bug_tri(V3 a, V3 b, V3 c, const float *q, float m, float e) { if (nbug < (int)G_N_ELEMENTS(bug)) bug[nbug++] = (Prim){TRI, a, b, 0, q[0] * m, q[1] * m, q[2] * m, e, c}; }
+static void bug_sph(V3 a, float r, float cr, float cg, float cb) { if (nbug < (int)G_N_ELEMENTS(bug)) bug[nbug++] = (Prim){SPH, a, a, r, cr, cg, cb, .04f}; }
+/* Erdbeerpflanze: dreiteilige Blätter, hängende Früchte mit Nüsschen, weiße Blüten */
+static void draw_strawberry(const Deco *b, int lod, gboolean fruit) {         // lod 0: ganz nah mit Nüsschen, 1: nah, 2: fern, vereinfacht
+    int h = b->seed; const float S = b->sc; float wx, wy; static const float GREEN[3] = {.13f, .27f, .06f}, KELCH[3] = {.20f, .36f, .09f}, WHITE[3] = {.80f, .78f, .72f}; wind_at(b->x, b->y, &wx, &wy); wx *= .05f; wy *= .05f;
+    #define AT(u, w, z_) v3((cosf(a) * (u) - sinf(a) * (w)) * S + wx * (z_), (sinf(a) * (u) + cosf(a) * (w)) * S + wy * (z_), (z_) * S)
+    for (int k = 0; k < 7; k++) {
+        float a = k * .9f + hsh(&h) * .6f, r = .035f + .05f * hsh(&h), z = .062f + .05f * hsh(&h), m = .8f + .4f * hsh(&h); if (lod < 2) bug_cap(v3(0, 0, 0), AT(r, 0, z), .0022f * S, .42f, .50f, .20f);
+        for (int j = -1; j <= 1; j++) {                             // drei Blättchen, zur Mittelrippe hin gefaltet
+            float w = j * 1.25f, c = cosf(w), s = sinf(w), L = j ? .043f : .050f;
+            #define LF(u, v, dz) AT(r + ((u) * c - (v) * s) * L, ((u) * s + (v) * c) * L, z + (dz) * L)
+            V3 o = AT(r, 0, z), t = LF(1, 0, -.28f), md = LF(.55f, 0, .0f);
+            if (lod == 2) { bug_tri(o, LF(.55f, .36f, .1f), t, GREEN, m * 1.1f, 0); bug_tri(o, LF(.55f, -.36f, .1f), t, GREEN, m * .92f, 0); continue; }
+            for (int q = -1; q <= 1; q += 2) { V3 p1 = LF(.32f, q * .34f, .16f), p2 = LF(.75f, q * .36f, .06f); float mm = m * (q > 0 ? 1.1f : .92f); bug_tri(o, p1, md, GREEN, mm, 0); bug_tri(p1, p2, md, GREEN, mm, 0); bug_tri(p2, t, md, GREEN, mm, 0); }
+            #undef LF
+        }
+    }
+    for (int k = 0; k < 5; k++) {
+        float a = k * 1.257f + .4f + hsh(&h) * .5f, r = .085f + .035f * hsh(&h), ripe = hsh(&h), z = .044f, cr = 1, cg = ripe > .2f ? .07f : .62f, cb = ripe > .2f ? .06f : .34f; if (!fruit) continue;
+        if (lod == 2) { bug_sph(AT(r, 0, z - .005f), .0165f * S, cr, cg, cb); continue; }
+        V3 top = AT(r * .6f, 0, .082f); bug_cap(v3(0, 0, 0), top, .0018f * S, .45f, .52f, .22f); bug_cap(top, AT(r, 0, z + .012f), .0016f * S, .45f, .52f, .22f);
+        bug_sph(AT(r, 0, z), .0165f * S, cr, cg, cb); bug_sph(AT(r, 0, z - .009f), .0138f * S, cr, cg, cb); bug_sph(AT(r, 0, z - .0175f), .0095f * S, cr, cg, cb);
+        for (int q = 0; q < 5; q++) { float w = q * 1.257f; bug_tri(AT(r + cosf(w - .5f) * .006f, sinf(w - .5f) * .006f, z + .0165f), AT(r + cosf(w + .5f) * .006f, sinf(w + .5f) * .006f, z + .0165f), AT(r + cosf(w) * .021f, sinf(w) * .021f, z + .0125f), KELCH, 1, 0); }
+        if (!lod) for (int q = 0; q < 14; q++) { float w = q * 2.4f, l = q / 14.f, R = .0163f - .0065f * l * l; bug_sph(AT(r + cosf(w) * R, sinf(w) * R, z + .003f - .021f * l), .0013f * S, 1, .85f, .35f); }
+    }
+    for (int k = 0; k < 2 && lod < 2; k++) {
+        float a = k * 3 + hsh(&h) * 2, r = .04f + .03f * hsh(&h), z = .118f; V3 c = AT(r, 0, z); bug_cap(v3(0, 0, 0), c, .0016f * S, .45f, .52f, .22f); bug_sph(vadd(c, v3(0, 0, .002f * S)), .0052f * S, 1, .78f, .12f);
+        for (int q = 0; q < 5; q++) { float w = q * 1.257f; V3 p1 = AT(r + cosf(w - .48f) * .017f, sinf(w - .48f) * .017f, z + .003f), p2 = AT(r + cosf(w + .48f) * .017f, sinf(w + .48f) * .017f, z + .003f); bug_tri(c, p1, p2, WHITE, 1, .1f); }
+    }
+    #undef AT
+}
+/* Flugbahn: Schleifen um den Lieblingsplatz, zwischendurch Rast auf einer Erdbeerpflanze. rest: 0 fliegt, 1 sitzt */
+static V3 fly_at(const Deco *b, float t, float *rest) {
+    const float p = b->seed % 97, R = b->R; float c = fmodf(t / (15 + b->seed % 7) + p * .137f, 1), s = b->sit ? sst(.68f, .78f, c) * (1 - sst(.95f, 1, c)) : 0; if (rest) *rest = s;
+    float x = (.72f * sinf(.61f * t + p) + .28f * sinf(1.63f * t + p * 2)) * R * .7f, y = (.72f * cosf(.53f * t + p * 3) + .28f * sinf(1.37f * t + p)) * R * .7f, z = .72f + .3f * sinf(.47f * t + p) + .07f * sinf(3.1f * t + p);
+    return v3(b->x + x * (1 - s), b->y + y * (1 - s), z + (.135f * b->sc - z) * s);
+}
+static void draw_butterfly(const Deco *b) {
+    static const float COL[6][3] = {{.85f, .32f, .03f}, {.88f, .68f, .08f}, {.12f, .34f, .85f}, {.80f, .78f, .72f}, {.70f, .11f, .06f}, {.46f, .20f, .72f}}, DARK[3] = {.07f, .05f, .05f};
+    static const float WG[2][4][2] = {{{.012f, .003f}, {.047f, .052f}, {.030f, .068f}, {-.004f, .046f}}, {{-.002f, .003f}, {-.006f, .050f}, {-.034f, .044f}, {-.040f, .012f}}};
+    const float t = now_t, S = b->sc * .75f, *col = COL[b->seed % 6]; float s; V3 o = fly_at(b, t, &s); Deco free = *b; free.sit = 0; V3 q0 = fly_at(&free, t, NULL), q1 = fly_at(&free, t + .05f, NULL); if (s > .5f) { q0 = v3(0, 0, 0); q1 = v3(cosf(b->seed), sinf(b->seed), 0); }
+    float hd = atan2f(q1.y - q0.y, q1.x - q0.x), c = cosf(hd), v = sinf(hd), fl = .3f + .85f * sinf(t * 23 + b->seed), an = fl + (1.05f + .38f * sinf(t * 1.7f + b->seed) - fl) * s, up = -.004f * sinf(t * 23 + b->seed) * (1 - s), ti = .25f * (1 - s);
+    #define BP(x_, y_, z_) v3((c * (x_) - v * (y_)) * S, (v * (x_) + c * (y_)) * S, ((z_) + (x_) * ti) * S + up)
+    nbug = 0;
+    for (int sd = -1; sd <= 1; sd += 2) for (int w = 0; w < 2; w++) {
+        V3 P_[4], I_[4]; const float (*g_)[2] = WG[w], ca = cosf(an - w * .12f) * sd, sa = sinf(an - w * .12f);
+        for (int k = 0; k < 4; k++) { float x = g_[k][0], y = g_[k][1], X = g_[0][0] + (x - g_[0][0]) * .84f, Y = g_[0][1] + (y - g_[0][1]) * .84f; P_[k] = BP(x, y * ca, y * sa - w * .0008f); I_[k] = BP(X, Y * ca, Y * sa - w * .0008f); }
+        bug_tri(I_[0], I_[1], I_[2], col, 1, .16f); bug_tri(I_[0], I_[2], I_[3], col, w ? .8f : .92f, .16f);
+        for (int k = 0; k < 4; k++) { int n = (k + 1) & 3; bug_tri(P_[k], P_[n], I_[n], DARK, 1, 0); bug_tri(P_[k], I_[n], I_[k], DARK, 1, 0); }
+    }
+    bug_cap(BP(.016f, 0, 0), BP(-.024f, 0, -.001f), .0034f * S, .12f, .09f, .07f); bug_sph(BP(.021f, 0, .001f), .0038f * S, .12f, .09f, .07f);
+    for (int sd = -1; sd <= 1; sd += 2) bug_cap(BP(.022f, 0, .003f), BP(.042f, sd * .012f, .014f), .0008f * S, .1f, .08f, .06f);
+    #undef BP
+    draw_bug(o.x, o.y, o.z);
+}
+static void draw_deco(void) {
+    if (!OUTSIDE) return;
+    for (int i = 0; i < nberry; i++) { const Deco *b = &berry[i]; float d = hypotf(b->x - cx0, b->y - cy0) * (zoom ? .4f : 1); if (d > 9 || !visible(b->x, b->y, .25f)) continue; nbug = 0; draw_strawberry(b, d < 1.6f ? 0 : d < 3.2f ? 1 : 2, berry_t[i] <= 0); draw_bug(b->x, b->y, 0); }
+    for (int i = 0; i < nfly; i++) { V3 p = fly_at(&fly[i], now_t, NULL); if (hypotf(p.x - cx0, p.y - cy0) * (zoom ? .4f : 1) < 13 && visible(p.x, p.y, .15f)) draw_butterfly(&fly[i]); }
 }
 static void draw_items(void) {
     for (int i = 0; i < NI; i++) if (items[i].t <= 0 && visible(items[i].x, items[i].y, .42f)) {
@@ -2866,7 +3188,7 @@ static void render_game(void) {
     flashl = P.flash > 0 ? 1.1f : 0;
     render_world();
     if (OUTSIDE && !gpu) { EACH_BOT if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
-    draw_items();
+    draw_bugs(); draw_deco(); draw_items();
     EACH_BOT if (E.alive && visible(E.x, E.y, .42f)) draw_enemy();
     draw_players(); draw_bombs();
     if (P.alive && started && !zoom) draw_weapon();
@@ -2882,9 +3204,9 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
     cairo_set_source_rgba(c, r, g, b, a); cairo_move_to(c, x, y); cairo_show_text(c, t);
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
-enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_BOT, M_START, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU, R_MAX, R_MODE, R_GRP, R_BGRP, M_HOSTP, M_HOST, M_HEND };
+enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_SLOT, M_START = R_SLOT + MAXP - 1, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU, R_MAX, R_MODE, R_GRP, R_BGRP, M_HOSTP, M_HOST, M_HEND };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
-static Hit hits[16]; static int nhits, sel = M_PLAY, drag, edit;
+static Hit hits[28]; static int nhits, sel = M_PLAY, drag, edit;
 static gint64 menu_lock;
 static char *cfg_path;
 static void menu_action(int id);
@@ -2899,6 +3221,7 @@ static int *slider(int id, int *mn, int *mx, int *step) {
     default: return NULL;
     }
 }
+static void slots_fit(void);
 static void cfg_save(void) {
     if (!cfg_path) return;
     GKeyFile *k = g_key_file_new(); GError *e = NULL;
@@ -2908,7 +3231,7 @@ static void cfg_save(void) {
     g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps); g_key_file_set_boolean(k, "Grafik", "gpu", cfg_gpu);
     g_key_file_set_integer(k, "Spiel", "schwierigkeit", client ? home_diff : diff);
     g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "gegner", cfg_foe); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
-    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_integer(k, "LAN", "teilnehmer", cfg_max); g_key_file_set_integer(k, "LAN", "bots", cfg_bots);
+    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_integer(k, "LAN", "teilnehmer", cfg_max); g_key_file_set_integer(k, "LAN", "bots", cfg_bots); slots_fit(); g_key_file_set_integer(k, "LAN", "plaetze", cfg_ki);
     g_key_file_set_boolean(k, "LAN", "gruppen", cfg_mode); g_key_file_set_integer(k, "LAN", "gruppe", cfg_team); g_key_file_set_integer(k, "LAN", "botgruppe", cfg_bteam);
     char *d = g_path_get_dirname(cfg_path); g_mkdir_with_parents(d, 0755); g_free(d);
     if (!g_key_file_save_to_file(k, cfg_path, &e)) { g_printerr("Einstellungen nicht gespeichert: %s\n", e->message); g_error_free(e); }
@@ -2932,6 +3255,7 @@ static void cfg_load(void) {
         cfg_fov = cfg_int(k, "Grafik", "sichtfeld", cfg_fov, 70, 110); cfg_bri = cfg_int(k, "Grafik", "helligkeit", cfg_bri, 50, 150); cfg_aa = cfg_int(k, "Grafik", "kantenglaettung", cfg_aa, 0, 2);
         fullscreen = cfg_bool(k, "Grafik", "vollbild", FALSE); cfg_fps = cfg_bool(k, "Grafik", "bildrate", FALSE); cfg_gpu = cfg_bool(k, "Grafik", "gpu", TRUE);
         cfg_max = cfg_int(k, "LAN", "teilnehmer", cfg_max, 2, MAXP); cfg_bots = cfg_int(k, "LAN", "bots", cfg_bool(k, "LAN", "ki", TRUE), 0, cfg_max - 1);      // „ki“ stammt aus älteren Versionen
+        cfg_ki = cfg_int(k, "LAN", "plaetze", 0, 0, 127); slots_fit();
         cfg_mode = cfg_bool(k, "LAN", "gruppen", FALSE); cfg_team = cfg_int(k, "LAN", "gruppe", 0, 0, 2); cfg_bteam = cfg_int(k, "LAN", "botgruppe", 0, 0, 2);
         char *t = g_key_file_get_string(k, "LAN", "name", NULL), z[NAMELEN] = "";
         if (t) { g_strlcpy(z, t, NAMELEN); clean_name(cfg_name, z); g_free(t); }
@@ -2951,13 +3275,20 @@ static void set_slider(int id, int val) {
     if (id == R_VOL) play(S_PICK, .7f, .7f);                        // Hörprobe
 }
 static void set_robot(int k) { cfg_rob = (k + NROB) % NROB; if (!client) { prob[0] = cfg_rob; send_names(); } play(S_CLICK, .6f, .6f); }
+/* Plätze neben dem Gastgeber: cfg_max - 1 Stück, jeder gehört der KI (Bit gesetzt) oder einem LAN-Spieler */
+static void slots_fit(void) {                                       // Belegung an Anzahl der Plätze und Bots angleichen
+    const int n = cfg_max - 1; int k = 0; cfg_bots = CLAMP(cfg_bots, 0, n); for (int i = 0; i < n; i++) k += cfg_ki >> i & 1;
+    for (int i = 0; i < n && k > cfg_bots; i++) if (cfg_ki >> i & 1) { cfg_ki &= ~(1 << i); k--; }
+    for (int i = n - 1; i >= 0 && k < cfg_bots; i--) if (!(cfg_ki >> i & 1)) { cfg_ki |= 1 << i; k++; }
+}
+static void slots_count(void) { cfg_bots = 0; for (int i = 0; i < cfg_max - 1; i++) cfg_bots += cfg_ki >> i & 1; }
 static void change(int id, int dir) {
+    if (id >= R_SLOT && id < R_SLOT + MAXP - 1) { slots_fit(); if (id - R_SLOT < cfg_max - 1) { cfg_ki ^= 1 << (id - R_SLOT); slots_count(); play(S_CLICK, .6f, .6f); } return; }
     int mn, mx, st, *v = slider(id, &mn, &mx, &st);
     if (v) { set_slider(id, *v + dir * st); return; }
     switch (id) {
     case M_DIFF: if (!client) diff = (diff + dir + 3) % 3; break;
-    case R_MAX: cfg_max = CLAMP(cfg_max + dir, 2, MAXP); cfg_bots = MIN(cfg_bots, cfg_max - 1); break;
-    case R_BOT: cfg_bots = CLAMP(cfg_bots + dir, 0, cfg_max - 1); break;
+    case R_MAX: slots_fit(); cfg_max = CLAMP(cfg_max + dir, 2, MAXP); slots_count(); break;
     case R_MODE: cfg_mode = !cfg_mode; break;
     case R_GRP: cfg_team = (cfg_team + dir + 3) % 3; if (client) net_send_team(); else want[0] = cfg_team; break;
     case R_BGRP: cfg_bteam = (cfg_bteam + dir + 3) % 3; break;
@@ -2984,15 +3315,14 @@ static void row_value(int id, char *b, int n) {
     case M_DIFF: g_strlcpy(b, DN[diff], n); break;
     case R_ROB: g_strlcpy(b, ROB[cfg_rob].name, n); break;
     case R_FOE: g_strlcpy(b, cfg_foe == NROB ? "Zufall" : ROB[cfg_foe].name, n); break;
-    case R_MAX: g_snprintf(b, n, "%d", cfg_max); break;
-    case R_BOT: g_snprintf(b, n, "%d", cfg_bots); break;
+    case R_MAX: g_snprintf(b, n, "%d", cfg_max - 1); break;
     case R_MODE: g_strlcpy(b, cfg_mode ? "Rot gegen Blau" : "Jeder gegen jeden", n); break;
     case R_GRP: g_strlcpy(b, TN2[cfg_team], n); break;
     case R_BGRP: g_strlcpy(b, cfg_bteam ? TN2[cfg_bteam] : "Ausgeglichen", n); break;
     case R_MUTE: g_strlcpy(b, muted ? "Aus" : "An", n); break;
     case R_VOL: g_snprintf(b, n, "%d %%", cfg_vol); break;
     case R_RES: g_snprintf(b, n, "%d × %d", RES[cfg_res][0], RES[cfg_res][1]); break;
-    case R_MAP: g_strlcpy(b, cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, n); break;
+    case R_MAP: { const Grid *G = grid_of(0, page == 4 ? size_for(cfg_max) : round_size()); if (page == 4 || lan()) g_snprintf(b, n, "%s (%d × %d)", cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, G->w, G->h); else g_strlcpy(b, cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, n); break; }
     case R_AA: g_strlcpy(b, (const char *[]){"Aus", "Schnell", "Maximal"}[cfg_aa], n); break;
     case R_TEX: g_strlcpy(b, TN[cfg_tex], n); break;
     case R_FOV: g_snprintf(b, n, "%d°", cfg_fov); break;
@@ -3033,22 +3363,23 @@ static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, f
             text(c, vx + vw / 2, ty, fs, .5, b, 1, .85, .4, 1);
         }
     }
-    if (nhits < 16) hits[nhits++] = (Hit){x, y, w, h, vx, vw, id};
+    if (nhits < (int)G_N_ELEMENTS(hits)) hits[nhits++] = (Hit){x, y, w, h, vx, vw, id};
 }
 static gboolean new_map(void) { return cfg_map < NMAP && cfg_map != cur_map; }      // andere Karte gewählt: gilt ab einer neuen Runde
 /* Grundriss einer Karte für Minikarte und Auswahl */
-static void draw_plan(cairo_t *c, int m, float ox, float oy, float s, float a) {
-    if (m == MAP_HALL) { cairo_set_source_rgba(c, .5, .65, .8, .6 * a); for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (MAPS[m].row[j][i] != '.') cairo_rectangle(c, ox + i * s, oy + j * s, s, s); cairo_fill(c); return; }
+static void draw_plan(cairo_t *c, int m, int size, float ox, float oy, float s, float a) {
+    const Grid *G = grid_of(m, size); const int MW = G->w, MH = G->h;
+    if (m == MAP_HALL) { cairo_set_source_rgba(c, .5, .65, .8, .6 * a); for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (G->row[j][i] != '.') cairo_rectangle(c, ox + i * s, oy + j * s, s, s); cairo_fill(c); return; }
     static const float bg[NMAP][3] = {{0}, {.80f, .62f, .38f}, {.25f, .36f, .18f}, {.88f, .80f, .56f}}; cairo_set_source_rgba(c, bg[m][0], bg[m][1], bg[m][2], .62 * a); cairo_rectangle(c, ox, oy, MW * s, MH * s); cairo_fill(c);
     for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) {
-        char k = MAPS[m].row[j][i]; float x = ox + (i + .5f) * s, y = oy + (j + .5f) * s, r = s * .5f; const float *q = NULL; static const float WA[3] = {.12f, .5f, .75f}, RO[3] = {.42f, .4f, .38f}, SR[3] = {.55f, .34f, .2f}, TR[3] = {.08f, .22f, .08f}, PA[3] = {.2f, .55f, .15f}, BX[3] = {.4f, .25f, .12f};
+        char k = G->row[j][i]; float x = ox + (i + .5f) * s, y = oy + (j + .5f) * s, r = s * .5f; const float *q = NULL; static const float WA[3] = {.12f, .5f, .75f}, RO[3] = {.42f, .4f, .38f}, SR[3] = {.55f, .34f, .2f}, TR[3] = {.08f, .22f, .08f}, PA[3] = {.2f, .55f, .15f}, BX[3] = {.4f, .25f, .12f};
         if (k == '~') q = WA; else if (strchr("OR#", k)) q = m == MAP_HILLS ? RO : SR; else if (k == 'T') q = TR; else if (strchr("Pc", k)) { q = PA; r *= .8f; } else if (strchr("KkbwltjB", k)) { q = BX; r *= .7f; }
         if (!q) continue;
         cairo_set_source_rgba(c, q[0], q[1], q[2], .95 * a); if (strchr("~O#KkwB", k)) cairo_rectangle(c, x - r, y - r, 2 * r, 2 * r); else cairo_arc(c, x, y, r, 0, 2 * PI);
         cairo_fill(c);
     }
-    for (int k = 0; k < 3; k++) if (MAPS[m].house[k].x) {           // Häuser mit offenen Türen
-        float x = ox + MAPS[m].house[k].x * s, y = oy + MAPS[m].house[k].y * s, L = 3 * s, A = 1.1f * s, B = 1.9f * s; gboolean q = MAPS[m].house[k].rot; cairo_set_source_rgba(c, .25, .13, .06, .45 * a); cairo_rectangle(c, x, y, L, L); cairo_fill(c);
+    for (int k = 0; k < 3; k++) if (G->house[k].x) {           // Häuser mit offenen Türen
+        float x = ox + G->house[k].x * s, y = oy + G->house[k].y * s, L = 3 * s, A = 1.1f * s, B = 1.9f * s; gboolean q = G->house[k].rot; cairo_set_source_rgba(c, .25, .13, .06, .45 * a); cairo_rectangle(c, x, y, L, L); cairo_fill(c);
         for (int e = 0; e < 2; e++) { float v = e * L; if (q) { cairo_move_to(c, x, y + v); cairo_line_to(c, x + A, y + v); cairo_move_to(c, x + B, y + v); cairo_line_to(c, x + L, y + v); cairo_move_to(c, x + v, y); cairo_line_to(c, x + v, y + L); } else { cairo_move_to(c, x + v, y); cairo_line_to(c, x + v, y + A); cairo_move_to(c, x + v, y + B); cairo_line_to(c, x + v, y + L); cairo_move_to(c, x, y + v); cairo_line_to(c, x + L, y + v); } }
         cairo_set_source_rgba(c, .16, .08, .03, a); cairo_set_line_width(c, s * .28); cairo_stroke(c);
     }
@@ -3080,8 +3411,8 @@ static void draw_menu(cairo_t *c, int w, int h) {
             text(c, x, 524 * u, 15 * u, .5, q == NROB ? "Bei jedem Einstieg jemand anderes" : ROB[q].text, .75, .85, .95, 1);
         }
         text(c, cx, 330 * u, 30 * u, .5, "VS", 1, .85, .4, .9);
-        float ms = 5 * u, mx = cx - MW * ms / 2, my = 112 * u; int cm = cfg_map < NMAP ? cfg_map : (int)(g_get_monotonic_time() / 1200000) % NMAP;      // Zufall: alle im Wechsel
-        cairo_set_source_rgba(c, 0, .04, .08, .7); cairo_rectangle(c, mx - 4 * u, my - 4 * u, MW * ms + 8 * u, MH * ms + 8 * u); cairo_fill(c); draw_plan(c, cm, mx, my, ms, 1);
+        const Grid *G = grid_of(0, round_size()); const int MW = G->w, MH = G->h; float ms = 5 * u * BW / MW, mx = cx - MW * ms / 2, my = 112 * u; int cm = cfg_map < NMAP ? cfg_map : (int)(g_get_monotonic_time() / 1200000) % NMAP;      // Zufall: alle im Wechsel
+        cairo_set_source_rgba(c, 0, .04, .08, .7); cairo_rectangle(c, mx - 4 * u, my - 4 * u, MW * ms + 8 * u, MH * ms + 8 * u); cairo_fill(c); draw_plan(c, cm, round_size(), mx, my, ms, 1);
         text(c, cx, my + MH * ms + 22 * u, 15 * u, .5, cfg_map < NMAP ? MAPS[cm].name : "Zufall", 1, .85, .4, 1);
         menu_row(c, R_ROB, "Deine Figur", cx - 205 * u, 536 * u, 390 * u, 38 * u, u);
         menu_row(c, R_FOE, "KI-Gegner", cx + 205 * u, 536 * u, 390 * u, 38 * u, u);
@@ -3125,14 +3456,25 @@ static void draw_menu(cairo_t *c, int w, int h) {
         char l[160]; int hum = seats(), on = lan() && started;
         cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 660 * u); cairo_fill(c);
         text(c, cx, 82 * u, 38 * u, .5, "EIGENES LAN-SPIEL", .4, .95, 1, 1);
-        g_snprintf(l, sizeof l, hum == 1 ? "%d Bot%s und du – kein Platz für Mitspieler" : "%d Bot%s, du und bis zu %d Mitspieler", cfg_bots, cfg_bots == 1 ? "" : "s", hum - 1); text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
+        g_snprintf(l, sizeof l, hum == 1 ? "Du gegen %d KI-Spieler – kein Platz für LAN-Spieler" : "Du, %d KI-Spieler und bis zu %d LAN-Spieler", cfg_bots, hum - 1); text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
         y = 136 * u;
-        ROW(R_MAX, "Teilnehmer insgesamt"); ROW(R_BOT, "davon Bots"); ROW(R_MODE, "Spielart");
+        ROW(R_MAX, "Plätze neben dir (1 bis 7)"); slots_fit();
+        { char nm[MAXP - 1][NAMELEN + 8]; int a = 1, b = 0;            // Kacheln: anklicken wechselt zwischen KI und LAN
+          for (int i = 0; i < MAXP - 1; i++) {
+              const gboolean used = i < cfg_max - 1, ki = cfg_ki >> i & 1, s = sel == R_SLOT + i; const float tw = 580 * u / 7, x = cx - 290 * u + i * tw, bw = tw - (i < 6 ? 5 * u : 0), hh = 50 * u; nm[i][0] = 0;
+              if (used && ki) { g_strlcpy(nm[i], on && b < nbots ? ROB[foes[b]].name : "Bot", sizeof nm[i]); b++; }
+              if (used && !ki) { while (a < MAXP && !(on && pl[a].active)) a++; if (a < MAXP) g_snprintf(nm[i], sizeof nm[i], "%.9s", (g_utf8_validate(pname[a], -1, NULL) ? pname[a] : "?")), a++; else g_strlcpy(nm[i], "frei", sizeof nm[i]); }
+              cairo_rectangle(c, x, y, bw, hh); if (!used) cairo_set_source_rgba(c, .1, .12, .15, .35); else if (ki) cairo_set_source_rgba(c, s ? .75 : .5, s ? .32 : .2, .12, .75); else cairo_set_source_rgba(c, .08, s ? .55 : .36, s ? .75 : .5, .8); cairo_fill(c);
+              if (s) { cairo_rectangle(c, x, y + hh - 4 * u, bw, 4 * u); cairo_set_source_rgb(c, .3, .95, 1); cairo_fill(c); }
+              text(c, x + bw / 2, y + 23 * u, 18 * u, .5, used ? ki ? "KI" : "LAN" : "–", 1, 1, 1, used ? 1 : .3); if (nm[i][0]) { if (!g_utf8_validate(nm[i], -1, NULL)) g_strlcpy(nm[i], "Gast", sizeof nm[i]); text(c, x + bw / 2, y + 41 * u, 12 * u, .5, nm[i], .85, .9, .95, .9); }
+              if (used && nhits < (int)G_N_ELEMENTS(hits)) hits[nhits++] = (Hit){x, y, bw, hh, x, bw, R_SLOT + i};
+          } y += 54 * u; }
+        ROW(R_MODE, "Spielart");
         if (cfg_mode) { ROW(R_GRP, "Deine Gruppe"); ROW(R_BGRP, "Gruppe der Bots"); }
         ROW(M_DIFF, "Stärke der Bots"); ROW(R_MAP, "Karte"); ROW(R_ROB, "Deine Figur");
         #undef ROW
         y += 16 * u; text(c, cx, y, 12.5f * u, .5, cfg_mode ? "Gruppen haben eine gemeinsame Punktzahl und können sich nicht gegenseitig verletzen." : "Jeder spielt für sich, auch die Bots kämpfen gegeneinander.", .6, .68, .75, 1);
-        if (on) { g_snprintf(l, sizeof l, "%d Mitspieler verbunden. Die Zahl der Bots ändert sich sofort, Spielart und Karte mit der neuen Runde.", nclients()); text(c, cx, y + 20 * u, 12 * u, .5, l, .6, .68, .75, 1); }
+        if (on) { g_snprintf(l, sizeof l, "%d Mitspieler verbunden. KI-Plätze gelten sofort, Spielart, Karte und Kartengröße ab der neuen Runde.", nclients()); text(c, cx, y + 20 * u, 12 * u, .5, l, .6, .68, .75, 1); }
         y = 548 * u;
         menu_row(c, M_HOST, on ? "Neue Runde mit diesen Einstellungen" : "Spiel starten", cx, y, 580 * u, 42 * u, u);
         if (on) menu_row(c, M_HEND, "LAN-Spiel beenden", cx, 594 * u, 580 * u, 38 * u, u);
@@ -3278,6 +3620,13 @@ static void draw_hud(cairo_t *c, int w, int h) {
         cairo_set_source_rgb(c, k > .5 ? .25 : 1, k > .25 ? .85 : .2, k > .5 ? .5 : .15); cairo_rectangle(c, hx, hy, 230 * u * k, 12 * u); cairo_fill(c);
         g_snprintf(b, sizeof b, "%d", (int)ceilf(P.hp)); text(c, hx, hy - 10 * u, 40 * u, 0, b, 1, 1, 1, 1);
         text(c, hx + 92 * u, hy - 10 * u, 15 * u, 0, "LEBEN", .7, .8, .9, 1);
+        if (boosted(me)) {                                          // Erdbeere wirkt noch
+            float q = boost_t[me] / BOOST_TIME, by = hy - 62 * u, ex = hx + 11 * u, ey = by - 13 * u;
+            cairo_set_source_rgba(c, 0, 0, 0, .5); cairo_rectangle(c, hx, by, 230 * u, 7 * u); cairo_fill(c); cairo_set_source_rgb(c, 1, .25, .28); cairo_rectangle(c, hx, by, 230 * u * q, 7 * u); cairo_fill(c);
+            cairo_move_to(c, ex, ey + 9 * u); cairo_curve_to(c, ex - 14 * u, ey - 2 * u, ex - 8 * u, ey - 10 * u, ex, ey - 7 * u); cairo_curve_to(c, ex + 8 * u, ey - 10 * u, ex + 14 * u, ey - 2 * u, ex, ey + 9 * u); cairo_fill(c);
+            cairo_set_source_rgb(c, .35, .75, .25); cairo_move_to(c, ex - 7 * u, ey - 9 * u); cairo_line_to(c, ex + 7 * u, ey - 9 * u); cairo_line_to(c, ex, ey - 3 * u); cairo_fill(c);
+            text(c, hx + 28 * u, by - 7 * u, 14 * u, 0, "Angriff, Schutz +50 %, Sprung x2", 1, .8, .8, 1);
+        }
         const Weapon *wp = &WP[P.weapon]; int mag = P.mags[P.weapon], res = P.res[P.weapon]; gboolean low = mag <= wp->mag / 4;
         g_snprintf(b, sizeof b, "%d", mag); text(c, w - 105 * u, h - 26 * u, 46 * u, 1, b, 1, low ? .35 : 1, low ? .25 : 1, 1);
         if (wp->max) g_snprintf(b, sizeof b, "/ %d", res); else g_strlcpy(b, "unbegrenzt", sizeof b);
@@ -3329,9 +3678,9 @@ static void draw_hud(cairo_t *c, int w, int h) {
         if (feed_t > 0) for (int i = 0; i < 4; i++) text(c, w / 2., (86 + i * 19) * u, 14 * u, .5, feed[i], .9, .9, .9, fminf(1, feed_t) * (1 - i * .22f));
         g_snprintf(b, sizeof b, "Zuerst %d Punkte  ·  %s", win_at(), DN[diff]); text(c, w / 2., 60 * u, 13 * u, .5, b, .7, .8, .9, 1);
         /* Minikarte: Gegner nur sichtbar, wenn gesehen oder gerade gefeuert */
-        float s = 7 * u, ox = w - MW * s - 20 * u, oy = 20 * u;
+        float s = 7 * u * BW / MW * (1 + .12f * cur_size), ox = w - MW * s - 20 * u, oy = 20 * u;
         cairo_set_source_rgba(c, 0, .04, .08, .55); cairo_rectangle(c, ox, oy, MW * s, MH * s); cairo_fill(c);
-        draw_plan(c, cur_map, ox, oy, s, 1);
+        draw_plan(c, cur_map, cur_size, ox, oy, s, 1);
         for (int i = 0; i < NI; i++) if (items[i].t <= 0) {
             if (items[i].kind >= 10) cairo_set_source_rgb(c, .3, .7, 1); else if (items[i].kind == 2) cairo_set_source_rgb(c, 1, .4, .2); else if (items[i].kind) cairo_set_source_rgb(c, 1, .8, .2); else cairo_set_source_rgb(c, .3, 1, .4);
             cairo_arc(c, ox + items[i].x * s, oy + items[i].y * s, 2.4 * u, 0, 2 * PI); cairo_fill(c);
@@ -3393,7 +3742,7 @@ static void menu_action(int id) {
         set_capture(TRUE); break;
     case M_START:
         cfg_save();
-        if (win && !client && loading != 3 && (new_map() || cfg_map == NMAP) && (!started || over || new_map() || restart)) { loading = 1; return; }
+        if (win && !client && loading != 3 && (new_map() || cfg_map == NMAP || (restart && round_size() != cur_size)) && (!started || over || new_map() || restart)) { loading = 1; return; }
         if (!client) {
             if (restart) { restart = FALSE; started = TRUE; new_game(); }
             else if (!started && lan() && !over) { started = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
@@ -3477,7 +3826,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
     case GDK_KEY_Up: k = K_UP; break;
     case GDK_KEY_Down: k = K_DOWN; break;
     case GDK_KEY_Control_L: case GDK_KEY_Control_R: if (dn && captured && !trigger) click = TRUE; trigger = dn && captured; return TRUE;
-    case GDK_KEY_space: if (dn && captured && P.alive && P.z == 0) P.vz = 1.75f; return TRUE;
+    case GDK_KEY_space: if (dn && captured) jump(); return TRUE;
     case GDK_KEY_e: k = K_USE; break;
     case GDK_KEY_g: if (dn && captured) throw_request(); return TRUE;
     case GDK_KEY_q: if (dn && captured) select_weapon(P.lastw); return TRUE;
@@ -3535,7 +3884,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     if (mode == 2) goto absturz;
     if (mode == 3) goto gruppen;
     if (!(kid = fork())) {                                          // Gastgeber steht still in der Mitte
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
+        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; nberry = 1; berry[0] = (Deco){22.5f, 9.1f, 1, 0, 1, 0}; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
         while (g_get_monotonic_time() < end) {
             if (P.alive) { P.x = 11.5f; P.y = 8.5f; P.vx = P.vy = 0; } else died = 1;
             if (mode == 1 && bomb.state == B_PLANTED && bomb.who == NOONE) bomb.t = fminf(bomb.t, 1.5f);      // Leger ist weg: nicht die volle Zeit abwarten
@@ -3586,6 +3935,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     trigger = FALSE; NCHECK(hp0 == 100 && P.frags == 1 && !pl[0].alive, "Treffer zählt der Server, Abschuss für den Gast (%.1f s)", (g_get_monotonic_time() - t0) / 1e6);
     UNTIL(pl[0].alive, 5); NCHECK(pl[0].alive, "Gastgeber steigt wieder ein");
     int res = P.res[0] = 20; P.x = 22.5f; P.y = 9.1f; UNTIL(P.res[0] > res, 2); NCHECK(P.res[0] == 68, "Munition aufgesammelt (%d)", P.res[0]);
+    UNTIL(boosted(me) && berry_t[0] > 0, 2); NCHECK(nberry == 1 && boosted(me) && berry_t[0] > 0, "Erdbeere gegessen: Gast gestärkt (%.1f s), Frucht bei beiden weg", boost_t[me]);
     P.x = 12.5f; P.y = 15.1f; UNTIL(P.weapon == W_SHOTGUN, 2); NCHECK(P.own >> W_SHOTGUN & 1 && P.weapon == W_SHOTGUN && P.mags[W_SHOTGUN] == 6, "Schrotflinte gefunden");
     f0 = P.frags; P.x = 10; P.y = 8.5f; run_net(.3f); click = TRUE; t0 = g_get_monotonic_time();
     while (P.frags == f0 && g_get_monotonic_time() < t0 + 6e6) { if (P.fire_cd <= 0) click = TRUE; P.yaw = atan2f(pl[0].y - P.y, pl[0].x - P.x); P.pitch = -.12f; step(); g_usleep(8000); }
@@ -3622,8 +3972,9 @@ gruppen:                                                            // Gastgeber
     for (int i = 0; i < 300 && !f; i++) { FIND(); run_net(.01f); }
     NCHECK(f && f->players == 1 && f->max == 2 && f->bots == 3 && f->teams, "Suche zeigt Plätze, Bots und Gruppen (%d/%d, %d Bots)", f ? f->players : 0, f ? f->max : 0, f ? f->bots : 0);
     if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
-    shot(dir, "lan_suche", 1280, 720); page = 4; cfg_max = 6; cfg_bots = 3; cfg_mode = 1; shot(dir, "lan_eigenes", 1280, 720); page = 2;
+    shot(dir, "lan_suche", 1280, 720); page = 4; cfg_max = 6; cfg_bots = 3; cfg_mode = 1; cfg_ki = 0x16; sel = R_SLOT + 1; shot(dir, "lan_eigenes", 1280, 720); page = 2;
     g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
+    NCHECK(MW == 32 && MH == 25, "Gast hat dieselbe Kartengröße wie der Gastgeber (%d × %d)", MW, MH);
     NCHECK(client && nbots == 3 && teams && grp(me) == 2 && grp(0) == 1, "Gast ist in seiner Gruppe, Gastgeber in der anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
     if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     int rot = 0, blau = 0, st3 = -1; EACH_ID(i) { rot += grp(i) == 1; blau += grp(i) == 2; }
@@ -3692,6 +4043,12 @@ static int bottest(int m) {
     NCHECK(bombs > 0 || m, "Bots legen auch im Getümmel Bomben (%d)", bombs);
     for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
     up.fd = -1; menu_action(M_HEND); NCHECK(!hosting && !started && !teams && nbots == 1, "LAN-Spiel beenden: wieder ein einzelner KI-Gegner");
+    /* Plätze: Anzahl wählen, einzeln zwischen KI und LAN umschalten, Karte wächst mit */
+    cfg_max = 2; cfg_bots = 1; cfg_ki = 1; gboolean pok = size_for(cfg_max) == 0; change(R_MAX, -1); pok &= cfg_max == 2; for (int i = 0; i < 9; i++) change(R_MAX, 1);
+    pok &= cfg_max == MAXP && cfg_bots == 1 && seats() == 7; change(R_SLOT + 3, 1); change(R_SLOT + 6, 1); pok &= cfg_bots == 3 && seats() == 5 && cfg_ki == 0x49; change(R_SLOT, 1); pok &= cfg_bots == 2 && cfg_ki == 0x48;
+    for (int i = 0; i < 3; i++) change(R_MAX, -1);
+    pok &= cfg_max == 5 && cfg_bots == 1; change(R_SLOT + 5, 1); pok &= cfg_bots == 1; NCHECK(pok, "Plätze: 1 bis 7 wählbar, jeder einzeln KI oder LAN");
+    for (int q = 0; q < 3; q++) { cfg_max = (int[]){3, 5, 8}[q]; cfg_bots = cfg_max - 1; menu_action(M_HOST); NCHECK(MW == BW + 8 * q && nbots == cfg_max - 1 && P.alive, "%d Teilnehmer: %s mit %d × %d Feldern", cfg_max, MAPS[cur_map].name, MW, MH); menu_action(M_HEND); }
     cfg_max = 4; cfg_bots = 2; menu_action(M_HOST); update(1 / 60.f); NCHECK(hosting && started && captured && teams && nbots == 2 && P.alive && grp(0), "Eigenes Spiel starten: 2 Bots und du (%s)", TN2[grp(0)]);
     menu_action(M_HEND); set_capture(FALSE); cfg_max = MAXP; cfg_bots = 1; cfg_mode = 0; return bad;
 }
@@ -3751,6 +4108,19 @@ static int selftest(const char *dir, const char *part) {            // part: bas
         CHECK(n == 60, "KI %s besiegt untätigen Spieler: %d/60, im Schnitt %.0f s, längstens %.0f s, Zustände %x", DN[df], n, n ? sum / n : 0, mxt, seen);
     }
     if (PART("basis")) {
+    {   /* Erdbeeren: Wirkung, Verbrauch, Nachwachsen */
+        diff = 1; new_game(); nberry = 1; berry[0] = (Deco){11.5f, 4.5f, 1, 0, 1, 0}; E.x = 9.5f; E.y = 9; E.alive = FALSE; E.dead_t = 1e6f; P.x = 11.5f; P.y = 4.5f; P.z = 0; P.hp = 100;
+        #define RUN(s) for (float q_ = 0; q_ < (s); q_ += 1 / 60.f) update(1 / 60.f)
+        update(1 / 60.f); gboolean eat = boosted(me) && berry_t[0] > 179; hurt(me, 30, NOONE, C_C4); float d1 = 100 - P.hp; E.alive = TRUE; E.hp = 100; hurt(KI, 20, me, 0); float d2 = 100 - E.hp; E.alive = FALSE;
+        RUN(4.8f); gboolean on = boosted(me); RUN(.3f); gboolean off = !boosted(me); P.hp = 100; hurt(me, 30, NOONE, C_C4); float d3 = 100 - P.hp; P.hp = 100;
+        CHECK(eat && fabsf(d1 - 20) < .1f && fabsf(d2 - 30) < .1f && fabsf(d3 - 30) < .1f && on && off, "Erdbeere: Schaden 20 wird %.0f, erlittene 30 werden %.0f, nach 5 s wieder %.0f", d2, d1, d3);
+        RUN(174); gboolean weg = berry_t[0] > 0 && !boosted(me); RUN(2); CHECK(weg && boosted(me), "Erdbeere: verbraucht, nach 3 Minuten wieder da");
+        float top[3]; new_game(); nberry = 0; E.alive = FALSE; E.dead_t = 1e6f; P.x = 11.5f; P.y = 8.5f; roofed[8][11] = 0;
+        for (int k = 0; k < 3; k++) { P.z = P.vz = top[k] = 0; P.hp = 100; boost_t[me] = k ? 5 : 0; roofed[8][11] = k == 2; jump(); for (int q = 0; q < 90; q++) { update(1 / 60.f); top[k] = fmaxf(top[k], P.z); } } roofed[8][11] = 0;
+        CHECK(top[0] > .2f && top[0] < .25f && top[1] > top[0] * 1.9f && top[1] < .5f && top[2] < .3f && P.z == 0, "Erdbeere: Sprunghöhe %.2f wird %.2f, unter einem Dach %.2f", top[0], top[1], top[2]);
+        new_game(); nberry = 1; berry[0] = (Deco){9.5f, 9, 1, 0, 1, 0}; E.x = 9.5f; E.y = 9; E.vx = E.vy = 0; P.x = 11.5f; P.y = 4.5f; update(1 / 60.f); CHECK(boosted(KI) && !boosted(me), "Erdbeere wirkt auch bei der KI"); nberry = 0;
+        #undef RUN
+    }
     diff = 1; new_game(); P.x = 11.5f; P.y = 4.5f; E.x = 9.5f; E.y = 9; E.hp = 30; E.state = ST_HUNT; P.hp = 1e6f; items[2].t = 999;
     float t = 0; gboolean ret = FALSE; while (t < 20 && E.hp < 60) { update(1 / 60.f); t += 1 / 60.f; ret |= E.state == ST_RETREAT; }
     CHECK(ret && E.hp >= 60, "Verletzte KI holt sich Medikit (%.1f s)", t);
@@ -3797,10 +4167,18 @@ static int selftest(const char *dir, const char *part) {            // part: bas
         for (int i = 0; i < NSPAWN; i++) bl += blocked(spawns[i][0], spawns[i][1], .24f);
         for (int i = 0; i < 2; i++) bl += blocked(SITES[i][0], SITES[i][1], .24f) || site_at(SITES[i][0], SITES[i][1]) != i;
         CHECK(cur_map == m && !un && !bl, "%s: alles begehbar, Fundorte und Plätze frei", N);
-        float hx = MAPS[m].house[0].x + 1.5f, hy = MAPS[m].house[0].y + 1.5f, ux = !MAPS[m].house[0].rot, uy = !ux;      // u: Türrichtung
+        float hx = cmap->house[0].x + 1.5f, hy = cmap->house[0].y + 1.5f, ux = !cmap->house[0].rot, uy = !ux;      // u: Türrichtung
         CHECK(clear_wide(hx - 2.2f * ux, hy - 2.2f * uy, hx + 2.2f * ux, hy + 2.2f * uy) && !blocked(hx + 1.5f * ux, hy + 1.5f * uy, .24f) && blocked(hx + 1.5f * uy, hy + 1.5f * ux, .24f), "%s: Haus hat Türen, Fenster versperren den Weg", N);
         CHECK(clear_line(hx, hy, hx + 2 * uy, hy + 2 * ux) && !clear_line(hx + .8f * ux, hy + .8f * uy, hx + .8f * ux + 2 * uy, hy + .8f * uy + 2 * ux) && bullet(hx, hy, .3f, uy, ux, 0) < 1.5f && bullet(hx, hy, .7f, uy, ux, 0) > 1.6f, "%s: durchs Fenster sehen und schießen, Wand und Brüstung halten auf", N);
         Nade g = {TRUE, 0, hx, hy, .6f, 5.6f * uy, 5.6f * ux, 1.2f, 2, 0}; while (g.fuse > 0) sim_nade(&g, 1 / 60.f); CHECK(hypotf(g.x - hx, g.y - hy) > 1.6f && g.z < .1f, "%s: Granate fliegt durchs Fenster (%.1f weit)", N, hypotf(g.x - hx, g.y - hy));
+        for (int z = 1; z < NSIZE; z++) {                           // größere Fassungen für mehr Teilnehmer
+            map_size = z; set_map(m); int bad_ = 0, frei = 0, kinds = 0; float mn = 99; bfs(spawns[0][0], spawns[0][1]);
+            for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (!solid(i, j)) { frei++; bad_ += field[j][i] == 9999; }
+            for (int i = 0; i < NI; i++) { bad_ += blocked(items[i].x, items[i].y, .24f); kinds |= 1 << items[i].kind; for (int k = 0; k < i; k++) mn = fminf(mn, hypotf(items[i].x - items[k].x, items[i].y - items[k].y)); }
+            for (int i = 0; i < NSPAWN; i++) { bad_ += blocked(spawns[i][0], spawns[i][1], .24f); for (int k = 0; k < i; k++) mn = fminf(mn, hypotf(spawns[i][0] - spawns[k][0], spawns[i][1] - spawns[k][1])); }
+            CHECK(!bad_ && MW == BW + 8 * z && MH == BH + 6 * z && NSPAWN == 6 + 4 * z && NI == (z == 1 ? 16 : 22) && mn > .9f && kinds == 0x7007, "%s %d × %d: %d Felder erreichbar, %d Startpunkte, %d Fundsachen", N, MW, MH, frei, NSPAWN, NI);
+        }
+        map_size = 0; set_map(m);
         float sum = 0, mst = 0, mx = 0, my = 0; int n = 0, G = 24; unsigned seen = 0;
         for (int q = 0; q < G; q++) {                              // KI findet und besiegt einen stehenden Spieler, ohne hängen zu bleiben
             new_game(); float t = 0, sx = E.x, sy = E.y, stuck = 0;
@@ -3822,14 +4200,25 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     }
     if (PART("karten")) for (int m = 1; m < NMAP; m++) {            // Aussehen und Bildzeit
         cfg_map = m; gint64 a = g_get_monotonic_time(); new_game(); float ld = (g_get_monotonic_time() - a) / 1e6f; char nm[32]; P.swap = 0; feed_t = 0; P.pitch = 0; resize(1600, 900);
-        CHECK(ld < 6, "%s: in %.1f s geladen", MAPS[m].name, ld); float worst = 0, sum = 0; int wk = 0, wa = 0;
+        CHECK(ld < 6, "%s: in %.1f s geladen", MAPS[m].name, ld);
+        { float t0 = now_t, hi = 0, lo = 9, bq, bl; wind_bend(m == MAP_ISLAND ? N_PALM_A : N_FIR_A, &bq, &bl); const float top = m == MAP_ISLAND ? 2.7f : 4.6f;      // Baumspitze bewegt sich, die Deckung am Stamm bleibt
+          for (int i = 0; i < 3000; i++) { float wx, wy; now_t = i * .02f; wind_at(8, 7, &wx, &wy); float d = hypotf(wx, wy); hi = fmaxf(hi, d); lo = fminf(lo, d); } now_t = t0;
+          CHECK((hi - lo) * bq * top * top > .1f && hi * bq * top * top < .8f && hi * bq < .07f, "%s: Wind bewegt die Baumspitzen um bis zu %.2f, den Stamm in Kopfhöhe nur um %.3f", MAPS[m].name, hi * bq * top * top, hi * bq); }
+        { int trees = 0, raus = 0, erde = 0; const float ot = now_t;      // Tiere an jedem Baum, dicht an Rinde oder Boden, der Boden darunter ist Erde
+          for (int i = 0; i < ninst; i++) { const Inst *s = &scn[i]; if (s->mesh != N_FIR_A && s->mesh != N_FIR_B && s->mesh != N_PALM_A && s->mesh != N_PALM_B) continue; trees++; erde += soil_at(s->x + .3f, s->y) > .5f || soil_at(s->x - .3f, s->y) > .5f;
+              for (int t = 0; t < 4; t++) { now_t = 7 + t * 31.7f; nbug = 0; for (int k = 0; k < 4; k++) draw_worm(s, k, .5f, k * .23f); if (nbug != 36) raus++; for (int b = 0; b < nbug; b++) { const V3 *p = &bug[b].a; if (!(hypotf(p->x, p->y) < .8f && p->z > 0 && p->z < 1)) raus++; } } }
+          now_t = ot; CHECK(trees > 5 && !raus && erde == trees, "%s: Würmer an %d Bäumen bleiben an Stamm und Boden (%d Ausreißer), Erde unter %d Bäumen", MAPS[m].name, trees, raus, erde); }
+        { int raus = 0, miss = 0, sat = 0, full = 0; float far_ = 0; for (int i = 0; i < nberry; i++) { if (!green_at(berry[i].x, berry[i].y)) miss++; nbug = 0; draw_strawberry(&berry[i], 0, TRUE); if (nbug >= (int)G_N_ELEMENTS(bug)) full++; }
+          for (int i = 0; i < nfly; i++) for (int t = 0; t < 900; t++) { float r; V3 p = fly_at(&fly[i], t * .37f, &r); far_ = fmaxf(far_, hypotf(p.x - fly[i].x, p.y - fly[i].y) - fly[i].R); if (blocked(p.x, p.y, .03f) || p.z < .1f || p.z > 1.3f) raus++; sat += r > .99f; }
+          CHECK(nberry == (m == MAP_DESERT ? 6 : m == MAP_HILLS ? 23 : 19) && nfly >= 5 && !raus && !miss && !full && far_ < .02f && sat, "%s: %d Erdbeerpflanzen und %d Schmetterlinge, keiner in Wand, Baum oder Wasser (%d Ausreißer, %d Pflanzen falsch), Rast auf Pflanzen: %s", MAPS[m].name, nberry, nfly, raus, miss, sat ? "ja" : "nein"); }
+ float worst = 0, sum = 0; int wk = 0, wa = 0;
         for (int k = 0; k < NSPAWN; k++) for (int q = 0; q < 6; q++) { P.x = spawns[k][0]; P.y = spawns[k][1]; P.yaw = q * PI / 3; E.x = P.x + cosf(P.yaw); E.y = P.y + sinf(P.yaw); render(); gint64 b = g_get_monotonic_time(); for (int i = 0; i < 5; i++) render(); float ms = (g_get_monotonic_time() - b) / 5e3f; sum += ms; if (ms > worst) { worst = ms; wk = k; wa = q; } }
         CHECK(sum / (NSPAWN * 6) < 16 && worst < 25, "%s: Bildzeit im Schnitt %.1f ms, höchstens %.1f ms (Start %d, Richtung %d)", MAPS[m].name, sum / (NSPAWN * 6), worst, wk + 1, wa);
         for (int k = 0; k < 3; k++) {
             static const float V[3][3][3] = {{{2.5f, 2.6f, .75f}, {9.5f, 9.5f, -.6f}, {16.3f, 8.9f, 3.6f}}, {{12.3f, 5.6f, -.35f}, {9.2f, 9.8f, 3.9f}, {2.4f, 1.6f, 1.0f}}, {{4.6f, 10.6f, -.55f}, {15.6f, 6.4f, 1.9f}, {9.4f, 13.4f, 2.7f}}};
             P.x = V[m - 1][k][0]; P.y = V[m - 1][k][1]; P.yaw = V[m - 1][k][2]; P.pitch = .03f; E.x = P.x + cosf(P.yaw + .22f) * 2.4f; E.y = P.y + sinf(P.yaw + .22f) * 2.4f; E.yaw = P.yaw + PI - .4f; foe = m + k; cfg_rob = m; g_snprintf(nm, sizeof nm, "karte%d_%d", m, k); shot(dir, nm, 1280, 720);
         }
-        P.x = MAPS[m].house[0].x + 2.2f; P.y = MAPS[m].house[0].y + 1.9f; P.yaw = -1.1f; E.x = E.y = 1; g_snprintf(nm, sizeof nm, "karte%d_innen", m); shot(dir, nm, 1280, 720); P.x = SITES[0][0] - 1.6f; P.y = SITES[0][1] + 1.2f; P.yaw = -.6f; g_snprintf(nm, sizeof nm, "karte%d_platz", m); shot(dir, nm, 1280, 720); cfg_map = MAP_HALL; if (m == NMAP - 1) new_game();
+        P.x = cmap->house[0].x + 2.2f; P.y = cmap->house[0].y + 1.9f; P.yaw = -1.1f; E.x = E.y = 1; g_snprintf(nm, sizeof nm, "karte%d_innen", m); shot(dir, nm, 1280, 720); P.x = SITES[0][0] - 1.6f; P.y = SITES[0][1] + 1.2f; P.yaw = -.6f; g_snprintf(nm, sizeof nm, "karte%d_platz", m); shot(dir, nm, 1280, 720); cfg_map = MAP_HALL; if (m == NMAP - 1) new_game();
     }
     if (PART("tempo")) {
     new_game(); E.state = ST_COMBAT;

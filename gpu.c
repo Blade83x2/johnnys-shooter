@@ -4,12 +4,12 @@ __asm__(".section .rodata\nshaders:\n.incbin \"shaders.glsl\"\nshaders_end:\n.by
 extern const char shaders_src[] __asm__("shaders");
 enum { G_HALL, G_MESH, G_PRIM, G_SCENE, G_SKY, G_GROUND, G_PART, G_GLOW, G_SELECT, G_FINAL, NPROG };
 enum { T_TEX, T_LEAF, T_LABEL, T_DECAL, T_LIGHT, T_MIX, T_SHADE, T_SKY, NTEX };
-typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[16][4], lampc[16][4]; } GGlob;
+typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[32][4], lampc[32][4], map[4]; } GGlob;
 static struct {
     GLuint prog[NPROG], tex[NTEX], ubo, vmesh, vscene, vhall, vprim, vspot, vnone, bmesh, imesh, binst, bhall, bprim, bspot;
     GLuint fbo, rcol, rdep, rfbo, rtex, ofbo, otex; int w, h, smp, ow, oh, nhall, maxsmp, map; guint8 up[NT], leaves;
     GLint base[NMESH], first[NMESH], nsol[NMESH], ncard[NMESH], ifirst[NMESH], icount[NMESH], nearest;
-    struct { GLint M, N, ro, F, sh, team, eye, L, hurt, fog, nd, du, dv, dn, ts, a2c, out; } u[NPROG];
+    struct { GLint M, N, ro, F, sh, team, eye, L, hurt, fog, nd, du, dv, dn, ts, a2c, out, wind, bend; } u[NPROG];
 } g;
 static char gpu_name[128], gpu_why[256];
 
@@ -35,7 +35,7 @@ static gboolean gl_programs(void) {
         glUseProgram(p); for (int t = 0; t < NTEX; t++) { GLint l = glGetUniformLocation(p, TN[t]); if (l >= 0) glUniform1i(l, t); }
         GLint l = glGetUniformLocation(p, "uSrc"); if (l >= 0) glUniform1i(l, NTEX);
         #define UL(f, n) g.u[i].f = glGetUniformLocation(p, n)
-        UL(M, "uM"); UL(N, "uN"); UL(ro, "uRo"); UL(F, "uF"); UL(sh, "uScHor"); UL(team, "uTeam"); UL(eye, "uEye"); UL(L, "uL"); UL(hurt, "uHurt"); UL(fog, "uFogOn"); UL(nd, "uND"); UL(du, "uDu"); UL(dv, "uDv"); UL(dn, "uDn"); UL(ts, "uTs"); UL(a2c, "uA2C"); UL(out, "uOut");
+        UL(M, "uM"); UL(N, "uN"); UL(ro, "uRo"); UL(F, "uF"); UL(sh, "uScHor"); UL(team, "uTeam"); UL(eye, "uEye"); UL(L, "uL"); UL(hurt, "uHurt"); UL(fog, "uFogOn"); UL(nd, "uND"); UL(du, "uDu"); UL(dv, "uDv"); UL(dn, "uDn"); UL(ts, "uTs"); UL(a2c, "uA2C"); UL(out, "uOut"); UL(wind, "uWind"); UL(bend, "uBend");
         #undef UL
     }
     return TRUE;
@@ -62,7 +62,7 @@ static void gl_meshes(void) {                                       // alle Mode
     gl_attr_mesh(); glGenVertexArrays(1, &g.vscene); glBindVertexArray(g.vscene); gl_attr_mesh(); glGenBuffers(1, &g.binst); for (int i = 4; i < 6; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
 }
 static void gl_hall(void) {                                         // Wände zur freien Seite, Boden, Decke
-    GArray *a = g_array_new(FALSE, FALSE, 4); const char *const *m = MAPS[MAP_HALL].row;
+    GArray *a = g_array_new(FALSE, FALSE, 4); const char (*m)[MXW + 1] = cmap->row;
     #define V7(x, y, z, nx, ny, nz, t) do { float v_[7] = {x, y, z, nx, ny, nz, t}; g_array_append_vals(a, v_, 7); } while (0)
     #define QUAD(ax, ay, az, bx, by, bz, cx_, cy_, cz_, dx, dy, dz, nx, ny, nz, t) do { V7(ax, ay, az, nx, ny, nz, t); V7(bx, by, bz, nx, ny, nz, t); V7(cx_, cy_, cz_, nx, ny, nz, t); V7(ax, ay, az, nx, ny, nz, t); V7(cx_, cy_, cz_, nx, ny, nz, t); V7(dx, dy, dz, nx, ny, nz, t); } while (0)
     for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (m[j][i] != '.') for (int k = 0; k < 4; k++) {
@@ -73,7 +73,7 @@ static void gl_hall(void) {                                         // Wände zu
     QUAD(0, 0, 0, MW, 0, 0, MW, MH, 0, 0, MH, 0, 0, 0, 1, 4); QUAD(0, 0, CEIL, MW, 0, CEIL, MW, MH, CEIL, 0, MH, CEIL, 0, 0, -1, 5);
     #undef QUAD
     #undef V7
-    g.nhall = a->len / 7; glGenVertexArrays(1, &g.vhall); glBindVertexArray(g.vhall); glGenBuffers(1, &g.bhall); glBindBuffer(GL_ARRAY_BUFFER, g.bhall); glBufferData(GL_ARRAY_BUFFER, a->len * 4, a->data, GL_STATIC_DRAW); g_array_free(a, TRUE);
+    g.nhall = a->len / 7; if (!g.vhall) { glGenVertexArrays(1, &g.vhall); glGenBuffers(1, &g.bhall); } glBindVertexArray(g.vhall); glBindBuffer(GL_ARRAY_BUFFER, g.bhall); glBufferData(GL_ARRAY_BUFFER, a->len * 4, a->data, GL_STATIC_DRAW); g_array_free(a, TRUE);
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2); glVertexAttribPointer(0, 3, GL_FLOAT, 0, 28, (void *)0); glVertexAttribPointer(1, 3, GL_FLOAT, 0, 28, (void *)12); glVertexAttribPointer(2, 1, GL_FLOAT, 0, 28, (void *)24);
 }
 /* Einmal je OpenGL-Kontext. FALSE = GPU nicht brauchbar, Grund in gpu_why */
@@ -91,8 +91,7 @@ static gboolean gl_init(void) {
     { guint32 *z = g_new0(guint32, LW * 768); for (int i = 0; i < NLAB; i++) { memset(z, 0, LW * 768 * 4); memcpy(z, lab[i][0], LW * LHI(i) * 4); glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, LW, 768, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, z); } g_free(z); }
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY); gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE, 8);
     gl_bind(T_DECAL, GL_TEXTURE_2D_ARRAY); glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R8, DS, DS, 2, 0, GL_RED, GL_UNSIGNED_BYTE, decal); glGenerateMipmap(GL_TEXTURE_2D_ARRAY); gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE, 8);
-    gl_bind(T_LIGHT, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, MW * LM, MH * LM, 0, GL_RGB, GL_FLOAT, lm); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_CLAMP_TO_EDGE, 1);
-    glGenBuffers(1, &g.ubo); glBindBuffer(GL_UNIFORM_BUFFER, g.ubo); glBufferData(GL_UNIFORM_BUFFER, sizeof(GGlob), NULL, GL_DYNAMIC_DRAW); gl_meshes(); gl_hall(); glGenVertexArrays(1, &g.vnone);
+    glGenBuffers(1, &g.ubo); glBindBuffer(GL_UNIFORM_BUFFER, g.ubo); glBufferData(GL_UNIFORM_BUFFER, sizeof(GGlob), NULL, GL_DYNAMIC_DRAW); gl_meshes(); glGenVertexArrays(1, &g.vnone);
     glGenVertexArrays(1, &g.vprim); glBindVertexArray(g.vprim); glGenBuffers(1, &g.bprim); glBindBuffer(GL_ARRAY_BUFFER, g.bprim); for (int i = 0; i < 3; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, i == 2 ? 4 : 3, GL_FLOAT, 0, 40, (void *)(gsize)(i * 12)); }
     glGenVertexArrays(1, &g.vspot); glBindVertexArray(g.vspot); glGenBuffers(1, &g.bspot); glBindBuffer(GL_ARRAY_BUFFER, g.bspot); for (int i = 0; i < 2; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, 0, 32, (void *)(gsize)(i * 16)); glVertexAttribDivisor(i, 1); }
     glGenFramebuffers(1, &g.fbo); glGenFramebuffers(1, &g.rfbo); glGenFramebuffers(1, &g.ofbo); glGenRenderbuffers(1, &g.rcol); glGenRenderbuffers(1, &g.rdep); glGenTextures(1, &g.rtex); glGenTextures(1, &g.otex);
@@ -104,11 +103,13 @@ static int inst_cmp(const void *a, const void *b) { return scn[*(const int *)a].
 static void gl_upload(void) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     for (int t = 0; t < NT; t++) if (mip[t][0] && !g.up[t]) { gl_bind(T_TEX, GL_TEXTURE_2D_ARRAY); for (int k = 0; k < MIPS; k++) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, k, 0, 0, t, TS >> k, TS >> k, 1, GL_RGBA, GL_UNSIGNED_BYTE, mip[t][k]); g.up[t] = 1; }
-    if (g.map == cur_map) return;
-    g.map = cur_map; if (!OUTSIDE || !gmix) return;
+    if (g.map == map_gen) return;
+    g.map = map_gen;
+    if (!OUTSIDE) { glPixelStorei(GL_UNPACK_ROW_LENGTH, MXW * LM); gl_bind(T_LIGHT, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, MW * LM, MH * LM, 0, GL_RGB, GL_FLOAT, lm); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_CLAMP_TO_EDGE, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0); gl_hall(); }
+    if (!OUTSIDE || !gmix) return;
     if (!g.leaves) { g.leaves = 1; gl_bind(T_LEAF, GL_TEXTURE_2D_ARRAY); for (int m = 0; m < 7; m++) { glTexImage3D(GL_TEXTURE_2D_ARRAY, m, GL_RGBA8, 512 >> m, 512 >> m, 4, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL); for (int i = 0; i < 4; i++) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, i, 512 >> m, 512 >> m, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, leaf[i][m]); } gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE, 4); glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 6); }
     gl_bind(T_MIX, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GWN, GWN, 0, GL_RGBA, GL_UNSIGNED_BYTE, gmix); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_CLAMP_TO_EDGE, 1);
-    guint8 *b = g_malloc(SHN * SHN * 2); for (int i = 0; i < SHN * SHN; i++) { b[i * 2] = shsun[i]; b[i * 2 + 1] = shamb[i]; } gl_bind(T_SHADE, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, SHN, SHN, 0, GL_RG, GL_UNSIGNED_BYTE, b); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_CLAMP_TO_EDGE, 1); g_free(b);
+    guint8 *b = g_malloc(SHN * SHN * 4); for (int i = 0; i < SHN * SHN; i++) { b[i * 4] = shsun[i]; b[i * 4 + 1] = shamb[i]; b[i * 4 + 2] = soil[i]; b[i * 4 + 3] = 255; } gl_bind(T_SHADE, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SHN, SHN, 0, GL_RGBA, GL_UNSIGNED_BYTE, b); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_CLAMP_TO_EDGE, 1); g_free(b);
     gl_bind(T_SKY, GL_TEXTURE_2D); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SKW, SKH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, sky); gl_param(GL_TEXTURE_2D, GL_LINEAR, GL_REPEAT, 1); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     int *o = g_new(int, ninst); float *d = g_new(float, ninst * 8); for (int i = 0; i < ninst; i++) o[i] = i;
     qsort(o, ninst, sizeof *o, inst_cmp); memset(g.icount, 0, sizeof g.icount);
@@ -127,8 +128,8 @@ static gboolean gl_target(int ow, int oh) {                         // Bildspeic
 }
 static void gl_globals(void) {
     static const float LB[4] = {.8f, 1.2f, 4, 14}; GGlob q = {.cam = {cx0, cy0, cz0, HOR}, .axes = {cfx, cfy, crx, cry}, .view = {W, H, SC, fmodf(now_t, 3600)}, .misc = {flashl, LB[cfg_tex], cfg_tex == 0, cur_map}, .blast = {blast_x, blast_y, blast_t > 0 ? blast_t * blast_p : 0, OUTSIDE}, .sun = {env->sun.x, env->sun.y, env->sun.z, 0}, .site = {SITES[0][0], SITES[0][1], SITES[1][0], SITES[1][1]}};
-    for (int k = 0; k < 3; k++) { q.sunc[k] = env->sc[k]; q.amb[k] = env->am[k]; q.fog[k] = env->fog[k]; if (MAPS[cur_map].house[k].x) { q.house[k][0] = MAPS[cur_map].house[k].x + 1.5f; q.house[k][1] = MAPS[cur_map].house[k].y + 1.5f; q.house[k][2] = 1; } }
-    q.fog[3] = env->fd; for (int i = 0; i < NL && i < 16; i++) { q.lamp[i][0] = lights[i].x + .5f; q.lamp[i][1] = lights[i].y + .5f; q.lampc[i][0] = lights[i].r; q.lampc[i][1] = lights[i].g; q.lampc[i][2] = lights[i].b; }
+    for (int k = 0; k < 3; k++) { q.sunc[k] = env->sc[k]; q.amb[k] = env->am[k]; q.fog[k] = env->fog[k]; if (cmap->house[k].x) { q.house[k][0] = cmap->house[k].x + 1.5f; q.house[k][1] = cmap->house[k].y + 1.5f; q.house[k][2] = 1; } }
+    q.map[0] = MW; q.map[1] = MH; q.map[2] = SHN / (float)SHR; q.fog[3] = env->fd; for (int i = 0; i < NL && i < 32; i++) { q.lamp[i][0] = lights[i].x + .5f; q.lamp[i][1] = lights[i].y + .5f; q.lampc[i][0] = lights[i].r; q.lampc[i][1] = lights[i].g; q.lampc[i][2] = lights[i].b; }
     int n = 0; if (OUTSIDE && gmix) EACH_ID(i) {
         Ent e = ent(i); if (!e.alive || (!is_ki(i) && !started) || n >= 9) continue;
         float am; sun_at(e.x, e.y, &q.fig[n][2], &am); q.fig[n][0] = e.x - env->sun.x / env->sun.z * e.z; q.fig[n++][1] = e.y - env->sun.y / env->sun.z * e.z;
@@ -143,10 +144,10 @@ static void gl_full(int p) { glUseProgram(g.prog[p]); glBindVertexArray(g.vnone)
 static void gl_world(void) {
     gl_globals();
     if (!OUTSIDE) { glUseProgram(g.prog[G_HALL]); glBindVertexArray(g.vhall); glDrawArrays(GL_TRIANGLES, 0, g.nhall); return; }
-    gl_full(G_SKY); glUseProgram(g.prog[G_SCENE]); glBindVertexArray(g.vscene); glBindBuffer(GL_ARRAY_BUFFER, g.binst); glFrontFace(GL_CW); glUniform1f(g.u[G_SCENE].a2c, g.smp > 0);
+    gl_full(G_SKY); glUseProgram(g.prog[G_SCENE]); glBindVertexArray(g.vscene); glBindBuffer(GL_ARRAY_BUFFER, g.binst); glFrontFace(GL_CW); glUniform1f(g.u[G_SCENE].a2c, g.smp > 0); glUniform4f(g.u[G_SCENE].wind, WIND[cur_map][0], WIND[cur_map][1], WIND[cur_map][2], 0);
     for (int pass = 0; pass < 2; pass++) {                          // erst feste Körper, dann Blätter mit weichen Rändern
         if (pass) { glDisable(GL_CULL_FACE); if (g.smp) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE); } else glEnable(GL_CULL_FACE);
-        for (int i = NNAT; i < NMESH; i++) { int n = pass ? g.ncard[i] : g.nsol[i]; if (!g.icount[i] || !n) continue; for (int k = 0; k < 2; k++) glVertexAttribPointer(4 + k, 4, GL_FLOAT, 0, 32, (void *)(gsize)(g.ifirst[i] * 32 + k * 16)); glDrawElementsInstancedBaseVertex(GL_TRIANGLES, n, GL_UNSIGNED_INT, (void *)(gsize)((g.first[i] + (pass ? g.nsol[i] : 0)) * 4), g.icount[i], g.base[i]); }
+        for (int i = NNAT; i < NMESH; i++) { int n = pass ? g.ncard[i] : g.nsol[i]; if (!g.icount[i] || !n) continue; float bq, bl; wind_bend(i, &bq, &bl); glUniform3f(g.u[G_SCENE].bend, bq, bl, bl > 0 ? .02f : .05f); for (int k = 0; k < 2; k++) glVertexAttribPointer(4 + k, 4, GL_FLOAT, 0, 32, (void *)(gsize)(g.ifirst[i] * 32 + k * 16)); glDrawElementsInstancedBaseVertex(GL_TRIANGLES, n, GL_UNSIGNED_INT, (void *)(gsize)((g.first[i] + (pass ? g.nsol[i] : 0)) * 4), g.icount[i], g.base[i]); }
     }
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE); glUseProgram(g.prog[G_GROUND]); glBindVertexArray(g.vnone); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
@@ -169,7 +170,8 @@ static void gl_prims(const Prim *ps, int n, const Frame *f) {       // Quader, K
             for (int ax = 0; ax < 3; ax++) for (int s = 0; s < 2; s++) { V3 c[4], nn = v3(0, 0, 0); (&nn.x)[ax] = s ? 1 : -1; for (int k = 0; k < 4; k++) { float *w = &c[k].x; w[ax] = s ? hi[ax] : lo[ax]; w[(ax + 1) % 3] = k == 1 || k == 2 ? hi[(ax + 1) % 3] : lo[(ax + 1) % 3]; w[(ax + 2) % 3] = k >= 2 ? hi[(ax + 2) % 3] : lo[(ax + 2) % 3]; } static const int o[6] = {0, 1, 2, 0, 2, 3}; for (int k = 0; k < 6; k++) PV(c[o[k]], nn); }
             continue;
         }
-        V3 A = q->a, B = q->k == CAP ? q->b : q->a, d = sub(B, A), z = dot(d, d) > 1e-12f ? norm(d) : v3(0, 0, 1), x = norm(cross(fabsf(z.z) < .9f ? v3(0, 0, 1) : v3(1, 0, 0), z)), y = cross(z, x); enum { SEG = 20, RG = 12 };
+        if (q->k == TRI) { Prim m_ = *q; m_.e = -q->e - .001f; q = &m_; V3 nn = norm(cross(sub(q->b, q->a), sub(q->c, q->a))); if (dot(nn, sub(f->ro, q->a)) < 0) nn = vmul(nn, -1); PV(q->a, nn); PV(q->b, nn); PV(q->c, nn); PV(q->a, nn); PV(q->c, nn); PV(q->b, nn); continue; }
+        V3 A = q->a, B = q->k == CAP ? q->b : q->a, d = sub(B, A), z = dot(d, d) > 1e-12f ? norm(d) : v3(0, 0, 1), x = norm(cross(fabsf(z.z) < .9f ? v3(0, 0, 1) : v3(1, 0, 0), z)), y = cross(z, x); const int SEG = q->r < .004f ? 5 : q->r < .018f ? 8 : 20, RG = q->r < .004f ? 4 : q->r < .018f ? 6 : 12;
         for (int j = 0; j < RG; j++) for (int k = 0; k < SEG; k++) {
             V3 p[4], nn[4]; for (int c = 0; c < 4; c++) { int J = j + (c >> 1); float h = PI * J / RG - PI / 2, w = 2 * PI * (k + (c & 1)) / SEG; nn[c] = vadd(vadd(vmul(x, cosf(h) * cosf(w)), vmul(y, cosf(h) * sinf(w))), vmul(z, sinf(h))); p[c] = vadd(J > RG / 2 || (J == RG / 2 && j == RG / 2 && c < 2) ? B : A, vmul(nn[c], q->r)); }
             PV(p[0], nn[0]); PV(p[1], nn[1]); PV(p[3], nn[3]); PV(p[0], nn[0]); PV(p[3], nn[3]); PV(p[2], nn[2]);
