@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 // JOHNNYS SHOOTER – Ego-Shooter gegen einen KI-Gegner. GTK 3 + Software-3D-Renderer.
 #include <gtk/gtk.h>
+#include <epoxy/gl.h>
+#include <epoxy/egl.h>
 #include <pulse/simple.h>
 #include <math.h>
 #include <stdlib.h>
@@ -160,7 +162,8 @@ static gboolean muted, audio_on;
 static const int RES[][2] = {{640, 360}, {960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}};
 #define NRES ((int)G_N_ELEMENTS(RES))
 static int cfg_vol = 80, cfg_res = 3, cfg_tex = 0, cfg_fov = 90, cfg_bri = 100, cfg_aa = 1;            // cfg_aa: 0 aus, 1 schnell (Kantenfilter), 2 maximal (vierfache Bildpunkte + Filter)
-static gboolean cfg_fps, fullscreen;
+static gboolean cfg_fps, fullscreen, cfg_gpu = TRUE;                // cfg_gpu: Bild auf der Grafikkarte rechnen
+static gboolean gpu, gpu_bad;                                       // gpu: dieses Bild entsteht mit OpenGL (gpu.c), gpu_bad: Grafikkarte nicht nutzbar
 static float fps;
 
 static void synth(void) {
@@ -1787,7 +1790,9 @@ static inline guint32 shade(Tex t, const float *l, float d, float vg) {
     return pack((t.r * (e + k * (l[0] + fl)) + fg * .7f) * vg, (t.g * (e + k * (l[1] + fl * .8f)) + fg * .85f) * vg, (t.b * (e + k * (l[2] + fl * .5f)) + fg * 1.3f) * vg);
 }
 static void render_outside(void);
+static void gl_world(void);
 static void render_world(void) {
+    if (gpu) { gl_world(); return; }
     if (OUTSIDE) { render_outside(); return; }
     const gboolean ultra = cfg_tex == 0;
     lodbias = (const float[]){.7f, 1, 4, 14}[cfg_tex];
@@ -1887,7 +1892,9 @@ static inline float hit_prim(const Prim *p, V3 ro, V3 rd, V3 *n) {
     *n = v3((oa.x + t * rd.x) * ir, (oa.y + t * rd.y) * ir, (oa.z + t * rd.z) * ir);
     return t;
 }
+static void gl_prims(const Prim *ps, int n, const Frame *f);
 static void draw_prims(const Prim *ps, int n, const Frame *f) {
+    if (gpu) { gl_prims(ps, n, f); return; }
     for (int i = 0; i < n; i++) {
         const Prim *p = &ps[i];
         float r = p->k == BOX ? 0 : p->r; V3 b = p->k == SPH ? p->a : p->b;
@@ -2151,7 +2158,7 @@ static void make_outside(void) {
     }
     for (int k = 0; k < (m == MAP_HILLS ? 170 : m == MAP_DESERT ? 46 : 16); k++) {     // Umgebung jenseits des Randes
         float a = hsh(&h) * 2 * PI, r = 1.4f + 15 * powf(hsh(&h), 1.3f), x = MW / 2.f + cosf(a) * 40, y = MH / 2.f + sinf(a) * 40, f = fminf((MW / 2.f + r) / fabsf(x - MW / 2.f + 1e-5f), (MH / 2.f + r) / fabsf(y - MH / 2.f + 1e-5f)), q = hsh(&h), sc = .8f + .5f * hsh(&h); x = MW / 2.f + (x - MW / 2.f) * f; y = MH / 2.f + (y - MH / 2.f) * f;
-        if (m == MAP_HILLS) put(q > .12f ? N_FIR_FAR : N_CLIFF_A, x, y, a * 7, sc, .85f + .3f * q, 4.8f); else if (m == MAP_DESERT) put(q > .5f ? N_SCLIFF_A + (q > .75f) : N_CACTUS_A, x, y, a * 7, q > .5f ? sc * 1.3f : sc, 1, 3); else if (r > 3) put(RA + (int)(q * 2.99f), x, y, a * 7, sc * 1.6f, .85f, 1.4f);
+        if (m == MAP_HILLS) put(q > .12f ? N_FIR_FAR : N_CLIFF_A, x, y, a * 7, sc, .85f + .3f * q, 4.8f); else if (m == MAP_DESERT) put(q > .5f ? N_SCLIFF_A + (q > .75f) : N_CACTUS_A, x, y, a * 7, q > .5f ? sc * 1.3f : sc, 1, 3); else if (r > 3) { put(RA + (int)(q * 2.99f), x, y, a * 7, sc * 1.6f, .85f, 1.4f); scn[ninst - 1].z = -.4f * sc; }      // Felsen stehen im Meer
     }
     int solidn = ninst;
     for (int k = 0; k < (m == MAP_DESERT ? 260 : 1500) && ninst < (int)G_N_ELEMENTS(scn) - 1; k++) {                        // Bewuchs ohne Kollision
@@ -2245,7 +2252,9 @@ static V3 ik(V3 a, V3 *t, float l1, float l2, V3 pole) {
     return vadd(vadd(a, vmul(n, q)), vmul(norm(sub(pole, vmul(n, dot(pole, n)))), h));
 }
 /* Modell einreihen: transformieren, an der Nahebene schneiden, Rückseiten verwerfen */
+static void gl_mesh(int id, const Xf *m, const Frame *f, const float *team, const float *eye);
 static void draw_mesh(int id, const Xf *m, const Frame *f, const float *team, const float *eye) {
+    if (gpu) { gl_mesh(id, m, f, team, eye); return; }
     const Mesh *q = &mesh[id];
     if (nrc >= (int)G_N_ELEMENTS(rc_)) return;
     if (nrv + q->nv * 2 + 64 > caprv) rv = g_renew(RVert, rv, caprv = (nrv + q->nv * 2) * 2 + 4096);
@@ -2370,11 +2379,13 @@ static void flush_meshes(void) {
 /* Mündungsfeuer: weicher, gezackter Lichtfleck, wird nach allem anderen addiert */
 typedef struct { float x, y, d, r; } Glow;
 static Glow glows[16]; static int nglow;
+#include "gpu.c"
 static void add_glow(const Frame *f, V3 p, float r) {
     V3 q = sub(p, f->ro); float D = q.x * f->fx + q.y * f->fy; if (D < .02f || nglow == 16) return;
     glows[nglow++] = (Glow){W * .5f + (q.x * f->rx + q.y * f->ry) / D * SC, f->hor - q.z / D * SC, D - r * .3f, r / D * SC};
 }
 static void draw_glows(void) {
+    if (gpu) { gl_glows(); return; }
     for (int i = 0; i < nglow; i++) {
         Glow *g = &glows[i]; float ph = now_t * 37;
         for (int y = MAX(0, (int)(g->y - g->r)); y < MIN(H, g->y + g->r); y++) for (int x = MAX(0, (int)(g->x - g->r)); x < MIN(W, g->x + g->r); x++) {
@@ -2608,6 +2619,7 @@ static void draw_fx(void) {
         Prim p = {CAP, t->a, t->b, t->foe ? .007f : .004f, 1, t->foe ? .35f : .85f, t->foe ? .2f : .5f, 1};
         draw_prims(&p, 1, &f);
     }
+    if (gpu) { gl_parts(); return; }
     for (int i = 0; i < pn; i++) {
         Part *q = &parts[i]; float x = q->x - cx0, y = q->y - cy0, d = x * cfx + y * cfy;
         if (d < .1f || (d < .5f && q->size > .08f)) continue;
@@ -2664,6 +2676,7 @@ static double select_t;                                             // Drehung b
 static void render_select(void) {
     static int shown = -1; static double last; double now = g_get_monotonic_time() / 1e6; if (now - last > .3 || shown != cfg_rob) select_t = now; last = now; shown = cfg_rob;
     float u = fminf(H / 720.f, W / 900.f), top = (H - 720 * u) / 2, foot = top + 472 * u, px = 345 * u; double t = g_get_monotonic_time() / 1e6;
+    if (gpu) gl_select(); else
     #pragma omp parallel for schedule(static) num_threads(nth)
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
         float v = (float)y / H, k = 10 + 16 * v, gl = 0, rim = 0;
@@ -2738,6 +2751,7 @@ static void present(void) {
 }
 static void render_game(void);
 static void render(void) {
+    if (gpu) { gl_begin(); if (!captured && page == 3) render_select(); else render_game(); gl_end(); return; }
     cairo_surface_flush(surf);
     if (!captured && page == 3) render_select(); else render_game();
     present(); cairo_surface_mark_dirty(surf);
@@ -2749,7 +2763,7 @@ static void render_game(void) {
     cx0 = P.x; cy0 = P.y; cz0 = P.alive ? P.z + EYE - fabsf(sinf(P.walk)) * .014f * fminf(1, hypotf(P.vx, P.vy)) : .62f - .45f * clampf((2.5f - P.dead_t) * 2.5f, 0, 1);
     flashl = P.flash > 0 ? 1.1f : 0;
     render_world();
-    if (OUTSIDE) { if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
+    if (OUTSIDE && !gpu) { if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
     draw_items();
     if (E.alive && visible(E.x, E.y, .42f)) draw_enemy();
     draw_players(); draw_bombs();
@@ -2766,7 +2780,7 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
     cairo_set_source_rgba(c, r, g, b, a); cairo_move_to(c, x, y); cairo_show_text(c, t);
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
-enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_BOT, M_START, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP };
+enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_BOT, M_START, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
 static Hit hits[16]; static int nhits, sel = M_PLAY, drag, edit;
 static gint64 menu_lock;
@@ -2789,7 +2803,7 @@ static void cfg_save(void) {
     g_key_file_set_boolean(k, "Sound", "an", !muted); g_key_file_set_integer(k, "Sound", "lautstaerke", cfg_vol);
     g_key_file_set_integer(k, "Grafik", "aufloesung", cfg_res); g_key_file_set_integer(k, "Grafik", "texturqualitaet", cfg_tex);
     g_key_file_set_integer(k, "Grafik", "sichtfeld", cfg_fov); g_key_file_set_integer(k, "Grafik", "helligkeit", cfg_bri); g_key_file_set_integer(k, "Grafik", "kantenglaettung", cfg_aa);
-    g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps);
+    g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps); g_key_file_set_boolean(k, "Grafik", "gpu", cfg_gpu);
     g_key_file_set_integer(k, "Spiel", "schwierigkeit", client ? home_diff : diff);
     g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "gegner", cfg_foe); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
     g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_boolean(k, "LAN", "ki", cfg_bot);
@@ -2813,7 +2827,7 @@ static void cfg_load(void) {
         muted = !cfg_bool(k, "Sound", "an", TRUE); cfg_vol = cfg_int(k, "Sound", "lautstaerke", cfg_vol, 0, 100);
         cfg_res = cfg_int(k, "Grafik", "aufloesung", cfg_res, 0, NRES - 1); cfg_tex = cfg_int(k, "Grafik", "texturqualitaet", cfg_tex, 0, 3);
         cfg_fov = cfg_int(k, "Grafik", "sichtfeld", cfg_fov, 70, 110); cfg_bri = cfg_int(k, "Grafik", "helligkeit", cfg_bri, 50, 150); cfg_aa = cfg_int(k, "Grafik", "kantenglaettung", cfg_aa, 0, 2);
-        fullscreen = cfg_bool(k, "Grafik", "vollbild", FALSE); cfg_fps = cfg_bool(k, "Grafik", "bildrate", FALSE);
+        fullscreen = cfg_bool(k, "Grafik", "vollbild", FALSE); cfg_fps = cfg_bool(k, "Grafik", "bildrate", FALSE); cfg_gpu = cfg_bool(k, "Grafik", "gpu", TRUE);
         cfg_bot = cfg_bool(k, "LAN", "ki", TRUE);
         char *t = g_key_file_get_string(k, "LAN", "name", NULL), z[NAMELEN] = "";
         if (t) { g_strlcpy(z, t, NAMELEN); clean_name(cfg_name, z); g_free(t); }
@@ -2848,11 +2862,12 @@ static void change(int id, int dir) {
     case R_TEX: cfg_tex = CLAMP(cfg_tex - dir, 0, 3); break;
     case R_FULL: fullscreen = !fullscreen; apply_fullscreen(); break;
     case R_FPS: cfg_fps = !cfg_fps; break;
+    case R_GPU: cfg_gpu = !cfg_gpu; break;
     }
 }
 static void cfg_reset(void) {
     set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; g_mutex_unlock(&amx);
-    cfg_res = 3; cfg_tex = 0; cfg_fov = 90; cfg_bri = 100; cfg_aa = 1; cfg_fps = FALSE;
+    cfg_res = 3; cfg_tex = 0; cfg_fov = 90; cfg_bri = 100; cfg_aa = 1; cfg_fps = FALSE; cfg_gpu = TRUE;
     if (fullscreen) { fullscreen = FALSE; apply_fullscreen(); }
 }
 static void row_value(int id, char *b, int n) {
@@ -2871,6 +2886,7 @@ static void row_value(int id, char *b, int n) {
     case R_FOV: g_snprintf(b, n, "%d°", cfg_fov); break;
     case R_BRI: g_snprintf(b, n, "%d %%", cfg_bri); break;
     case R_FULL: g_strlcpy(b, fullscreen ? "An" : "Aus", n); break;
+    case R_GPU: g_strlcpy(b, !cfg_gpu ? "Prozessor (CPU)" : gpu_bad ? "CPU (GPU geht nicht)" : "Grafikkarte (GPU)", n); break;
     case R_FPS: g_strlcpy(b, cfg_fps ? "An" : "Aus", n); break;
     }
 }
@@ -2932,15 +2948,15 @@ static void draw_menu(cairo_t *c, int w, int h) {
     if (page == 1) {                                                // Rand bleibt hell, damit man die Wirkung sofort sieht
         cairo_set_source_rgba(c, 0, .02, .05, .82); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 640 * u); cairo_fill(c);
         text(c, cx, 82 * u, 38 * u, .5, "EINSTELLUNGEN", .4, .95, 1, 1);
-        static const struct { int id; const char *n; } r[] = {{R_MUTE, "Ton"}, {R_VOL, "Lautstärke"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
+        static const struct { int id; const char *n; } r[] = {{R_MUTE, "Ton"}, {R_VOL, "Lautstärke"}, {R_GPU, "Berechnung"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
             {R_BRI, "Helligkeit"}, {R_FULL, "Vollbild"}, {R_FPS, "Bildrate anzeigen"}};
         y = 104 * u;
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 10; i++) {
             if (i == 0 || i == 2) { text(c, cx - 290 * u, y + 20 * u, 15 * u, 0, i ? "GRAFIK" : "SOUND", .55, .7, .8, 1); y += 30 * u; }
-            menu_row(c, r[i].id, r[i].n, cx, y, 580 * u, 38 * u, u); y += 43 * u;
+            menu_row(c, r[i].id, r[i].n, cx, y, 580 * u, 36 * u, u); y += 40 * u;
             if (i == 1) y += 6 * u;
         }
-        text(c, cx, y + 13 * u, 12.5f * u, .5, cfg_aa == 2 ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
+        text(c, cx, y + 13 * u, 12.5f * u, .5, cfg_gpu && gpu_bad ? gpu_why : cfg_aa == 2 && !gpu ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
         y += 28 * u;
         menu_row(c, M_RESET, "Standardwerte", cx - 148 * u, y, 284 * u, 42 * u, u);
         menu_row(c, M_BACK, "Zurück", cx + 148 * u, y, 284 * u, 42 * u, u);
@@ -3254,13 +3270,25 @@ static void menu_action(int id) {
     case M_QUIT: if (win) gtk_widget_destroy(win); break;
     }
 }
+/* OpenGL-Kontext des Fensters, beim ersten Bild angelegt. Klappt es nicht, rechnet der Prozessor weiter. */
+static gboolean gpu_window(GtkWidget *w) {
+    static GdkGLContext *ctx; GError *e = NULL; if (gpu_bad) return FALSE;
+    if (ctx) { gdk_gl_context_make_current(ctx); return TRUE; }
+    if ((ctx = gdk_window_create_gl_context(gtk_widget_get_window(w), &e))) { gdk_gl_context_set_required_version(ctx, 3, 3); if (gdk_gl_context_realize(ctx, &e)) { gdk_gl_context_make_current(ctx); if (gl_init()) return TRUE; } }
+    if (e) { g_strlcpy(gpu_why, e->message, sizeof gpu_why); g_error_free(e); }
+    g_printerr("Grafikkarte nicht nutzbar, der Prozessor rechnet das Bild: %s\n", gpu_why); gdk_gl_context_clear_current(); g_clear_object(&ctx); gpu_bad = TRUE; return FALSE;
+}
 static gboolean on_draw(GtkWidget *w, cairo_t *c, gpointer d) {
     (void)d;
     int ww = gtk_widget_get_allocated_width(w), wh = gtk_widget_get_allocated_height(w);
-    resize(ww, wh); render();
+    resize(ww, wh);
+    int sf = gtk_widget_get_scale_factor(w); gpu = cfg_gpu && gpu_window(w) && gl_target(ww * sf, wh * sf);
+    render();
+    if (gpu) { gdk_cairo_draw_from_gl(c, gtk_widget_get_window(w), g.otex, GL_TEXTURE, sf, 0, 0, ww * sf, wh * sf); gdk_window_mark_paint_from_clip(gtk_widget_get_window(w), c); goto hud; }      // sonst blendet GTK Anzeige und Menü nicht ein
     cairo_save(c); cairo_scale(c, (double)ww / OW, (double)wh / OH);
     cairo_set_source_surface(c, surf, 0, 0); cairo_pattern_set_filter(cairo_get_source(c), CAIRO_FILTER_BILINEAR);
     cairo_paint(c); cairo_restore(c);
+hud:
     draw_hud(c, ww, wh);
     if (loading == 1) { cairo_set_source_rgba(c, 0, .02, .05, .7); cairo_paint(c); text(c, ww / 2., wh / 2., wh / 18., .5, "Lade Karte …", .4, .95, 1, 1); loading = 2; }
     return TRUE;
@@ -3439,7 +3467,9 @@ absturz:                                                            // Gast erle
 static void shot(const char *dir, const char *n, int w, int h) {
     resize(w, h);
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h); cairo_t *c = cairo_create(s);
-    render(); cairo_scale(c, (double)w / OW, (double)h / OH); cairo_set_source_surface(c, surf, 0, 0); cairo_paint(c);
+    if (gpu) gl_target(OW, OH);
+    render(); if (gpu) { cairo_surface_flush(surf); gl_read(out, ostride); cairo_surface_mark_dirty(surf); }
+    cairo_scale(c, (double)w / OW, (double)h / OH); cairo_set_source_surface(c, surf, 0, 0); cairo_paint(c);
     cairo_identity_matrix(c); draw_hud(c, w, h);
     char *f = g_strdup_printf("%s/test_%s.png", dir, n); cairo_surface_write_to_png(s, f);
     g_free(f); cairo_destroy(c); cairo_surface_destroy(s);
@@ -3457,13 +3487,13 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     CLICK(M_SET, .5f); CHECK(page == 1, "Klick öffnet Einstellungen");
     shot(dir, "einstellungen", 1280, 720);
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir);
-    CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_RES, .2f); CLICK(R_TEX, .2f); CLICK(R_FOV, 1); CLICK(R_BRI, .8f); CLICK(R_FPS, .8f); CLICK(R_AA, .9f); CHECK(cfg_aa == 2, "Kantenglättung per Maus auf Maximal");
+    CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_RES, .2f); CLICK(R_TEX, .2f); CLICK(R_FOV, 1); CLICK(R_BRI, .8f); CLICK(R_FPS, .8f); CLICK(R_GPU, .8f); CHECK(!cfg_gpu, "Berechnung per Maus auf CPU"); CLICK(R_AA, .9f); CHECK(cfg_aa == 2, "Kantenglättung per Maus auf Maximal");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_tex == 1 && cfg_fov == 110 && cfg_bri == 130 && cfg_fps, "Alle Regler reagieren auf die Maus");
-    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_load();
+    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_gpu = TRUE; cfg_load(); CHECK(!cfg_gpu, "CPU-Wahl gespeichert und geladen");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_fov == 110 && cfg_aa == 2, "Einstellungen gespeichert und geladen");
     shot(dir, "geaendert", 1280, 720);
     sel = R_VOL; press(GDK_KEY_Right, TRUE); CHECK(cfg_vol == 35, "Regler per Pfeiltaste");
-    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1, "Standardwerte");
+    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
     press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück");
     g_free(cfg_path); cfg_path = NULL;
     render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Roboterauswahl");
@@ -3603,6 +3633,28 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     g_free(edge);
     cfg_aa = 1;
     }
+    if (PART("gpu")) {                                              // gleiche Szene mit beiden Wegen: Aussehen und Bildzeit
+        if (!gl_offscreen()) printf("ÜBERSPRUNGEN  Grafikkarte nicht nutzbar: %s\n", gpu_why);
+        else {
+            printf("        Grafikkarte: %s\n", gpu_name);
+            for (int m = 0; m <= NMAP; m++) for (int v = 0; v < (m == NMAP ? 1 : 3); v++) {
+                char nm[32]; guint32 *a = g_new(guint32, 1280 * 720); double sum = 0, sg = 0; const int mm = m % NMAP;
+                if (!v) { cfg_map = mm; new_game(); } P.swap = 0; feed_t = 0; P.pitch = -.05f; P.x = spawns[v * 2][0]; P.y = spawns[v * 2][1]; { float bl = 0; for (int k = 0; k < 16; k++) { float w = k * PI / 8, d = 0; while (d < 6 && clear_line(P.x, P.y, P.x + cosf(w) * d, P.y + sinf(w) * d)) d += .2f; if (d > bl) { bl = d; P.yaw = w; } } }
+                E.x = P.x + cosf(P.yaw + .2f) * 2.2f; E.y = P.y + sinf(P.yaw + .2f) * 2.2f; E.yaw = P.yaw + PI; foe = v + m % 3; cfg_rob = m % NROB; if (m == NMAP) { page = 3; captured = FALSE; } else page = 0;
+                blast_t = 0; pn = trn = 0; if (v == 1) { P.flash = .05f; for (int k = 0; k < 40; k++) parts[pn++] = (Part){.x = P.x + cosf(P.yaw - .3f) * 2 + rr(-.3f, .3f), .y = P.y + sinf(P.yaw - .3f) * 2 + rr(-.3f, .3f), .z = rr(.1f, .9f), .life = .5f, .max = 1, .size = k & 1 ? .12f : .015f, .r = 1, .g = .5f, .b = .1f}; } else P.flash = 0;
+                for (int q = 0; q < 2; q++) { gpu = q; g_snprintf(nm, sizeof nm, "%s_%d_%d", q ? "gpu" : "cpu", m, v); shot(dir, nm, 1280, 720); if (!q) for (int y = 0; y < 720; y++) memcpy(a + y * 1280, out + y * ostride, 1280 * 4); }
+                for (int y = 0; y < 720; y++) for (int x = 0; x < 1280; x++) for (int k = 0; k < 24; k += 8) { int d = (int)(a[y * 1280 + x] >> k & 255) - (int)(out[y * ostride + x] >> k & 255); sum += abs(d); sg += d; }
+                sum /= 1280 * 720 * 3; sg /= 1280 * 720 * 3; CHECK(sum < 9 && fabs(sg) < 3, "%s, Blick %d: GPU-Bild entspricht dem CPU-Bild (Abweichung %.1f, Helligkeit %+.1f von 255)", m == NMAP ? "Auswahl" : MAPS[m].name, v + 1, sum, -sg); g_free(a);
+            }
+            page = 0; gpu = TRUE; cfg_res = 4; P.flash = 0; pn = 0;
+            for (int m = 0; m < NMAP; m++) for (int q = 0; q < 3; q++) {
+                cfg_map = m; new_game(); cfg_aa = q; resize(1920, 1080); gl_target(1920, 1080); render(); glFinish(); float worst = 0, sum = 0; int n = 0;
+                for (int k = 0; k < NSPAWN; k++) for (int w = 0; w < 6; w++) { P.x = spawns[k][0]; P.y = spawns[k][1]; P.yaw = w * PI / 3; E.x = P.x + cosf(P.yaw); E.y = P.y + sinf(P.yaw); render(); glFinish(); gint64 b = g_get_monotonic_time(); for (int i = 0; i < 5; i++) { render(); glFinish(); } float ms = (g_get_monotonic_time() - b) / 5e3f; sum += ms; n++; worst = fmaxf(worst, ms); }
+                CHECK(sum / n < 12 && worst < 16, "%s 1920×1080, Kantenglättung %s: %.2f ms, höchstens %.2f ms", MAPS[m].name, (const char *[]){"aus", "schnell", "maximal"}[q], sum / n, worst);
+            }
+            CHECK(!glGetError(), "Keine OpenGL-Fehler"); gpu = FALSE; cfg_aa = 1; cfg_res = 3; cfg_map = MAP_HALL; new_game();
+        }
+    }
     if (PART("netz")) bad += nettest(dir, 0);
     if (part && !strcmp(part, "netzbombe")) bad += nettest(dir, 1);
     if (part && !strcmp(part, "ausfall")) bad += nettest(dir, 2);
@@ -3619,6 +3671,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--selftest")) { make_world(); new_game(); return selftest(argc > 2 ? argv[2] : ".", argc > 3 ? argv[3] : NULL); }
     g_set_application_name("Johnnys Shooter");
     rs ^= (guint32)g_get_real_time(); if (!rs) rs = 1;
+    g_setenv("GDK_GL", "software-draw-surface", FALSE);             // sonst zeigt GTK mit manchen Treibern leere Flächen statt der mit cairo gezeichneten Teile
     gdk_set_allowed_backends("x11,*");                              // Mauszeiger-Zentrierung braucht X11/XWayland
     if (!gtk_init_check(&argc, &argv)) { g_printerr("Keine grafische Anzeige gefunden.\n"); return 1; }
     cfg_path = g_build_filename(g_get_user_config_dir(), "johnnys-shooter", "einstellungen.ini", NULL);

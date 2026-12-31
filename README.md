@@ -1,6 +1,6 @@
 # Johnnys Shooter
 
-Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Roboter oder mit bis zu acht Spielern im LAN. Das 3D-Bild berechnet das Spiel komplett auf der CPU, eine Grafikkarte mit 3D-Treibern ist nicht nötig.
+Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Roboter oder mit bis zu acht Spielern im LAN. Das 3D-Bild berechnet die Grafikkarte mit OpenGL 3.3. Ohne passenden Treiber rechnet automatisch der Prozessor.
 
 ![Roboterauswahl](docs/auswahl.jpg)
 
@@ -17,14 +17,14 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen 
 - **Fünf Waffen:** Sturmgewehr und Pistole hast du von Anfang an. Maschinenpistole, Schrotflinte und Scharfschützengewehr liegen auf der Karte.
 - **Granaten und Bomben** mit zwei Bombenplätzen, A und B.
 - **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server.
-- **Einstellungen** für Ton, Auflösung, Kantenglättung, Texturen, Sichtfeld und Helligkeit.
+- **Einstellungen** für Ton, Berechnung (GPU oder CPU), Auflösung, Kantenglättung, Texturen, Sichtfeld und Helligkeit.
 
 ## Installieren und starten
 
 Du brauchst einen 64-Bit-PC mit AVX2 (Intel ab etwa 2013, AMD ab etwa 2015) und PulseAudio oder PipeWire mit PulseAudio-Unterstützung. Unter Ubuntu, Debian oder Linux Mint:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libpulse-dev
+sudo apt install build-essential pkg-config libgtk-3-dev libpulse-dev libepoxy-dev
 make
 ./johnnys-shooter
 ```
@@ -79,13 +79,14 @@ Das Spiel ist für das Heimnetz gedacht. Die Verbindung ist nicht verschlüsselt
 
 ## Wenn es ruckelt
 
-Stell unter **Einstellungen → Grafik** zuerst die Kantenglättung auf „Schnell“ oder „Aus“ und verringere dann die Auflösung. Die Außenkarten brauchen mehr Leistung als die Halle. „Bildrate anzeigen“ blendet die Bilder pro Sekunde ein. Gespeichert wird alles in `~/.config/johnnys-shooter/einstellungen.ini`.
+Unter **Einstellungen → Grafik → Berechnung** sollte „Grafikkarte (GPU)“ stehen. Steht dort „CPU (GPU geht nicht)“, fehlt ein Treiber für OpenGL 3.3, der Grund steht unter den Einstellungen. Rechnet der Prozessor, stell zuerst die Kantenglättung auf „Schnell“ oder „Aus“ und verringere dann die Auflösung. Die Außenkarten brauchen mehr Leistung als die Halle. „Bildrate anzeigen“ blendet die Bilder pro Sekunde ein. Gespeichert wird alles in `~/.config/johnnys-shooter/einstellungen.ini`.
 
 ## Selbst weiterbauen
 
 | Datei | Inhalt |
 |---|---|
-| `main.c` | das ganze Spiel: Renderer, KI, Netzwerk, Ton, Menüs, Tests |
+| `main.c` | das Spiel: KI, Netzwerk, Ton, Menüs, CPU-Renderer, Tests |
+| `gpu.c`, `shaders.glsl` | GPU-Renderer mit OpenGL und seine Shader |
 | `models/build_models.py` | baut alle 3D-Modelle in Blender |
 | `models/build_nature.py` | baut Felsen, Bäume, Häuser und Kisten in Blender |
 | `models/build_labels.py`, `models/build_leaves.py` | malen die Airbrush-Schriftzüge und die Blätter |
