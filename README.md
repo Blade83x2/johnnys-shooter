@@ -1,6 +1,6 @@
 # Johnnys Shooter
 
-Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Gegner oder mit bis zu acht Spielern im LAN. Das 3D-Bild berechnet die Grafikkarte mit OpenGL 3.3. Ohne passenden Treiber rechnet automatisch der Prozessor.
+Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen KI-Gegner oder im LAN mit bis zu acht Teilnehmern, Menschen und Bots gemischt. Das 3D-Bild berechnet die Grafikkarte mit OpenGL 3.3. Ohne passenden Treiber rechnet automatisch der Prozessor.
 
 ![Figurenauswahl](docs/auswahl.jpg)
 
@@ -26,7 +26,8 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen einen 
   - Johnny, Herr der Dinge
 - **Fünf Waffen:** Sturmgewehr und Pistole hast du von Anfang an. Maschinenpistole, Schrotflinte und Scharfschützengewehr liegen auf der Karte.
 - **Granaten und Bomben** mit zwei Bombenplätzen, A und B.
-- **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server.
+- **LAN-Spiel:** Jedes gestartete Spiel ist automatisch auch ein Server. Du legst fest, wie viele mitspielen und wie viele davon Bots sind.
+- **Gruppen:** im LAN jeder gegen jeden oder Rot gegen Blau.
 - **Einstellungen** für Ton, Berechnung (GPU oder CPU), Auflösung, Kantenglättung, Texturen, Sichtfeld und Helligkeit.
 
 ## Installieren und starten
@@ -75,8 +76,15 @@ Wer zuerst **10 Punkte** hat, gewinnt.
 ## Im LAN spielen
 
 1. Alle starten das Spiel in derselben Version. Zum Weitergeben reicht die eine Datei `johnnys-shooter`. Auf dem anderen PC müssen nur GTK 3 und PulseAudio installiert sein.
-2. Einer klickt auf **Spielen** und wählt die Karte. Sie gilt für alle.
-3. Die anderen öffnen **LAN-Spiel**, wählen ihre Figur und klicken auf das gefundene Spiel oder geben die IP-Adresse ein.
+2. Einer öffnet **LAN-Spiel → Eigenes Spiel**, stellt die Runde ein und klickt auf **Spiel starten**:
+   - **Teilnehmer insgesamt:** 2 bis 8, Menschen und Bots zusammen.
+   - **davon Bots:** 0 bis einer weniger als alle. Die übrigen Plätze sind für Menschen, du eingeschlossen.
+   - **Spielart:** „Jeder gegen jeden“ (bis 10 Punkte) oder „Rot gegen Blau“ (bis 20 Punkte je Gruppe).
+   - **Gruppe der Bots:** ausgeglichen verteilt, alle Rot oder alle Blau.
+   - Karte und Stärke der Bots gelten für alle.
+3. Die anderen öffnen **LAN-Spiel**, wählen Figur und Gruppe und klicken auf das gefundene Spiel oder geben die IP-Adresse ein.
+
+In einer Gruppe könnt ihr euch nicht gegenseitig verletzen, eure Punkte zählen zusammen. Wer die Gruppe wechselt, ist ab dem nächsten Einstieg in der neuen.
 
 Findet ihr euch nicht, blockiert meist die Firewall. Auf dem PC des Gastgebers freigeben:
 

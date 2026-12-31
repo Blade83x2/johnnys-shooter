@@ -392,8 +392,8 @@ def shoe(n, mat, sole='rubber', top=None, k=1.0):
     if top: oval(p, [(-.004, -.004, .03, .03), (.01, -.004, .034, .034), (.024, -.004, .031, .031)], top)
     for i in range(3): tube(p, [(.02 + i * .013, -.017, .003 - i * .0065), (.022 + i * .013, 0, .0085 - i * .0065), (.02 + i * .013, .017, .003 - i * .0065)], .0022, 'white')
 PV = [(-.045, 0, .036, .046), (-.025, 0, .052, .072), (.005, 0, .057, .083), (.034, 0, .053, .077), (.05, 0, .046, .068)]
-def hips(n, mat, belt='leather', k=1.0, buckle='brass'):
-    p = n + '_pelvis'; s = wide(PV, k); oval(p, s, mat); band(p, s, .018, .036, belt, .004); x = fr(s, 0, .027)
+def hips(n, mat, belt='leather', k=1.0, buckle='brass', ky=1.0):    # ky: nur die Breite
+    p = n + '_pelvis'; s = [(z, x, rx, ry * ky) for z, x, rx, ry in wide(PV, k)]; oval(p, s, mat); band(p, s, .018, .036, belt, .004); x = fr(s, 0, .027)
     if buckle: box(p, (x + .002, -.014, .017), (x + .0075, .014, .037), buckle, .002); box(p, (x + .006, -.009, .0215), (x + .0085, .009, .0325), belt, .001)
     return s
 TO = [(-.012, 0, .044, .066), (.02, 0, .051, .075), (.07, .002, .056, .085), (.12, .004, .062, .098), (.158, .002, .06, .106), (.184, -.002, .05, .098), (.202, -.005, .037, .066), (.214, -.006, .03, .036)]
@@ -497,15 +497,28 @@ blob(p, 'goldm', [((.078, 0, -.024), (.029, .0335, .0175))], (), .004, .3, 3); e
 for x, z in ((.032, .016), (.042, .0105), (.052, .0045), (.062, .001)): tube(p, [(x - .003, -.019, z - .0075), (x, -.01, z - .0012), (x + .001, 0, z), (x, .01, z - .0012), (x - .003, .019, z - .0075)], .0028, 'goldm', 3)
 oval(p, [(.004, -.004, .029, .029), (.016, -.004, .033, .033), (.027, -.004, .031, .031)], 'jog2')
 
-# ---- FRED: der KI PromtMaster, ein Cowboy mit Brille und Headset
-n = 'fred'; s = hips(n, 'denim', 'leather'); p = n + '_pelvis'
-box(p, (-.022, .083, -.012), (.026, .104, .022), 'tan', .006, seg=3); box(p, (-.024, .082, .004), (.028, .107, .024), 'leather', .004, seg=2); cyl(p, (-.006, .094, .02), (-.01, .096, .058), .0065, 'hazard', 10); cyl(p, (.012, .094, .02), (.014, .095, .06), .0055, 'red', 10)
+def bauch(S, k):                                                    # Bauch nach vorn (k) und etwas zur Seite wölben, der Rücken bleibt
+    o = []
+    for z in (-.012, .004, .02, .036, .052, .07, .088, .105, .122, .14, .158, .184, .202, .214):
+        _, cx, rx, ry = at(S, z); b = math.sin(math.pi * min(1, max(0, (z + .03) / .17))) ** 1.3 if z < .14 else 0; o.append((z, cx + k * b * .5, rx + k * b * .5, ry + k * b * .32))
+    return o
+# ---- FRED: der KI PromtMaster, ein Cowboy mit Headset, Laptop und Serverschrank
+n = 'fred'; s = hips(n, 'denim', 'leather', 1.22, ky=1.265); p = n + '_pelvis'; n0 = len(PARTS[p])
+box(p, (-.02, .078, .012), (.024, .09, .04), 'leather', .003)      # aufgeklappter Laptop am Gürtel
+box(p, (-.038, .088, -.006), (.042, .0925, .054), 'steel', .0015); box(p, (-.0355, .092, -.001), (.0395, .0932, .0515), 'black', .0005); box(p, (-.033, .093, .003), (.037, .0936, .049), 'schirm', 0)
+for k, (x, l, m) in enumerate(((0, .03, 'appg'), (.006, .036, 'appw'), (.006, .022, 'orange'), (.012, .034, 'cyan'), (.012, .018, 'appg'), (.006, .028, 'appw'), (0, .012, 'orange'))): box(p, (x - .029, .0934, .0435 - k * .0058), (x + l - .029, .0941, .0463 - k * .0058), m, 0)
+box(p, (-.038, .09, -.0095), (.042, .138, -.005), 'steel', .0015); box(p, (-.012, .1235, -.0052), (.016, .1355, -.0044), 'gun2', 0)
+for k in range(4):
+    for i in range(10): box(p, (-.0335 + i * .0072, .0965 + k * .0062, -.0052), (-.0277 + i * .0072, .1015 + k * .0062, -.0036), 'black', 0)
 box(p, (-.018, -.108, -.012), (.024, -.084, .058), 'hazard', .005, seg=2); box(p, (-.01, -.1105, .024), (.017, -.107, .05), 'cyan', .001); lathe(p, (.003, -.107, .006), (0, -1, 0), [(0, .009), (.005, .008)], 'black', 14)
+for o in PARTS[p][n0:]:                                             # Laptop und Messgerät sitzen außen an der breiten Hüfte
+    d = math.copysign(.0455, sum(v.co.y for v in o.data.vertices))
+    for v in o.data.vertices: v.co.y += d
 for q in (1, -1):                                                   # Jeans: Gesäßtaschen, Eingriffe und Hosenstall mit Ziernähten
-    Z = [(q * .014, .012), (q * .046, .012), (q * .045, -.018), (q * .03, -.028), (q * .015, -.018)]; plate(p, s, Z, 'denim2', .0045, -1); tube(p, [(fr(s, y, z, -1) - .0045, y, z) for y, z in Z + Z[:1]], .0012, 'naht', 2)
-    tube(p, [(fr(s, q * y, z) + .0008, q * y, z) for y, z in ((.034, .016), (.038, .004), (.05, -.005), (.062, -.008))], .0013, 'naht', 3)
+    Z = [(q * .018, .012), (q * .06, .012), (q * .0585, -.022), (q * .039, -.033), (q * .0195, -.022)]; plate(p, s, Z, 'denim2', .0045, -1); tube(p, [(fr(s, y, z, -1) - .0045, y, z) for y, z in Z + Z[:1]], .0012, 'naht', 2)
+    tube(p, [(fr(s, q * y, z) + .0008, q * y, z) for y, z in ((.044, .016), (.049, .004), (.065, -.005), (.081, -.008))], .0013, 'naht', 3)
 tube(p, [(fr(s, y, z) + .0008, y, z) for y, z in ((.012, .016), (.012, -.008), (.008, -.022), (.001, -.03))], .0013, 'naht', 3)
-p = n + '_torso'; s = TO; plaid(p, s, 12, .019, mats=('team', 'team1', 'team2')); cyl(p, (-.006, 0, .2), (.03, 0, .268), .0265, 'skin2', 18)       # kariertes Hemd, Hals nach vorn gestreckt
+p = n + '_torso'; s = bauch(TO, .061); plaid(p, s, 12, .019, mats=('team', 'team1', 'team2')); cyl(p, (-.006, 0, .2), (.03, 0, .268), .0265, 'skin2', 18)       # kariertes Hemd, Hals nach vorn gestreckt
 plate(p, s, [(-.008, -.005), (.008, -.005), (.008, .185), (-.008, .185)], 'team2', .003); [disc(p, s, 0, z, .0036, 'tooth', .0055, 1, 10) for z in (.03, .06, .09, .12, .15, .176)]
 for q in (1, -1):
     plate(p, s, [(q * .004, .186), (q * .03, .205), (q * .05, .192), (q * .032, .156)], 'team', .007)
@@ -513,7 +526,7 @@ for q in (1, -1):
 oval(p, [(.2, -.006, .034, .042), (.212, -.006, .033, .038), (.222, -.006, .03, .033)], 'team')
 for i, m in enumerate(('red', 'wire2', 'steel')): x = fr(s, -.05, .13) + .0055; cyl(p, (x, -.052 - i * .0045, .128), (x, -.052 - i * .0045, .154), .0019, m, 8)
 box(p, (-.096, -.045, .1), (-.045, .045, .175), 'black', .012, seg=3)                                                      # Rückenpolster
-for q in (1, -1): tube(p, [(-.104, q * .058, .19), (-.05, q * .061, .214), (.005, q * .065, .206), (fr(s, .068, .168) + .003, q * .068, .168), (fr(s, .07, .12) + .003, q * .07, .12), (fr(s, .074, .075) + .003, q * .074, .075), (.004, q * .09, .048), (-.08, q * .06, .03)], .0065, 'leather', 4)
+for q in (1, -1): tube(p, [(-.104, q * .058, .19), (-.05, q * .061, .214), (.005, q * .065, .206), (fr(s, .068, .168) + .003, q * .068, .168), (fr(s, .07, .12) + .003, q * .07, .12), (fr(s, .073, .095) + .003, q * .073, .095), (fr(s, .077, .068) + .003, q * .077, .068), (.012, q * (at(s, .048)[3] + .004), .048), (-.08, q * .06, .03)], .0065, 'leather', 4)
 n0 = len(PARTS[p])                                                  # mannshoher Serverschrank, Schild FredFlix aus labels.png
 box(p, (-.15, -.077, -.318), (-.078, .077, .4), 'gun', .004); box(p, (-.1545, -.073, .3525), (-.148, .073, .3985), 'black', .0015)
 for q in (1, -1):
@@ -534,7 +547,7 @@ for k in range(17):                                                 # Einschübe
     box(p, (-.1545, -.059, z + .008), (-.152, -.036, z + .011), 'cyan' if t else 'appg', 0)
 for o in PARTS[p][n0:]:                                             # Schrank steht steiler als der gebeugte Rücken
     for v in o.data.vertices: X, Z = v.co.x + .078, v.co.z; v.co.x = -.078 + X * math.cos(.12) - Z * math.sin(.12); v.co.z = Z * math.cos(.12) + X * math.sin(.12)
-p = n + '_head'; head(p, 'skin2', 'hair2', mood=1, neck=(-.052, 0, -.008)); glasses(p); blob(p, 'hair2', [((-.022, 0, .078), (.053, .063, .05))], (), .005, .25)
+p = n + '_head'; head(p, 'skin2', 'hair2', mood=1, neck=(-.052, 0, -.008)); blob(p, 'hair2', [((-.022, 0, .078), (.053, .063, .05))], (), .005, .25)
 N = 40; W = [2 * math.pi * i / N for i in range(N)]; X0 = -.004      # brauner Cowboyhut: Krempe seitlich hochgebogen, Krone mit Längskniff
 def krempe(k, w, d): return G((X0 + (.066 + .062 * k) * math.cos(w), (.062 + .05 * k) * math.sin(w), .106 + d + .04 * k * k * abs(math.sin(w)) ** 2.5 - .012 * k * math.cos(w) ** 2))
 bm = bmesh.new(); O = [[bm.verts.new(krempe(k / 6, w, d)) for w in W] for k, d in [(k, .0022) for k in range(7)] + [(k, -.0022) for k in range(6, -1, -1)]]
@@ -554,7 +567,7 @@ for z0, z1, r in ((.026, .075, .0034), (.073, .112, .0026), (.11, .146, .0018)):
 ball(p, tuple(A + D * .15), .0075, 'redl', 12)
 tube(p, [(.0, -.07, .075), (.035, -.07, .045), (.06, -.04, .032)], .0025, 'black'); ball(p, (.063, -.034, .032), .006, 'black', 10); lathe(p, (-.006, -.064, .074), (0, -1, 0), [(0, .017), (.01, .016), (.013, .01)], 'black', 16)
 K = ('team', 'team1', 'team2'); plaid(n + '_uparm', UA, 6, .016, mats=K); plaid(n + '_forearm', FA, 6, .016, mats=K); band(n + '_forearm', FA, -.134, -.112, 'team2', .004); fist(n + '_hand', 'glove', .95)
-leg(n, 'denim', 'denim'); oval(n + '_shin', [(-.106, -.002, .0315, .0315), (-.112, -.004, .037, .035), (-.13, -.005, .0385, .036), (-.15, -.005, .0385, .036), (-.153, -.004, .034, .033)], 'denim2', 24, 2); shoe(n, 'tan')
+leg(n, 'denim', 'denim', 1.3); oval(n + '_shin', wide([(-.106, -.002, .0315, .0315), (-.112, -.004, .037, .035), (-.13, -.005, .0385, .036), (-.15, -.005, .0385, .036), (-.153, -.004, .034, .033)], 1.3), 'denim2', 24, 2); shoe(n, 'tan', k=1.2)
 
 # ---- ELFI: das Haustier (eine Katze auf zwei Beinen)
 n = 'elfi'; p = n + '_pelvis'; s = wide(PV, .94); oval(p, s, 'fur');

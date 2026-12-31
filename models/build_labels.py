@@ -94,7 +94,7 @@ def balken(text, col, rand=None):                                   # klare Druc
 from concurrent.futures import ProcessPoolExecutor
 if __name__ == '__main__':                                          # oben die einzeiligen (320 hoch), darunter die zweizeiligen (768 hoch), zuletzt Schuhaufdruck, Serverschild und Hosenbein
     jobs = [(k, 320, [l[0]], *l[1:]) for k, l in enumerate(LABELS)] + [(k + 9, 768, l[0].replace('nD', 'n D').split(), *l[1:]) for k, l in enumerate(LABELS)]
-    with ProcessPoolExecutor(4) as ex: ims = [f.result() for f in [ex.submit(paint, *j) for j in jobs]] + [nike(), balken('FredFlix', (232, 18, 28)), balken('Knuddels', (255, 255, 255), (12, 14, 34))]
+    with ProcessPoolExecutor(4) as ex: ims = [f.result() for f in [ex.submit(paint, *j) for j in jobs]] + [nike(), balken('FredFlix', (232, 18, 28)), balken('Knuddels', (255, 214, 0), (12, 14, 34))]
     out = Image.new('RGBA', (W, sum(i.height for i in ims))); y = 0
     for i in ims: out.paste(i, (0, y)); y += i.height
     out.save(f'{HERE}/labels.png', optimize=True)

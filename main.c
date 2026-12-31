@@ -37,7 +37,9 @@ enum { TX_SAND = 9, TX_GRASS, TX_GRAVEL, TX_ROCK, TX_BARK, TX_CLAY, TX_WOOD, TX_
 #define BOMB_TIME 35.f
 #define MAXP 8                                                      // Spieler im LAN
 #define NAMELEN 24
-#define KI 255
+#define MAXBOT (MAXP - 1)
+#define KI 240                                                      // Bots haben die Nummern KI, KI + 1, …
+#define WTEAM 230                                                   // Sieger WTEAM + 1 = Rot, WTEAM + 2 = Blau
 #define NOONE 254
 #define PACKED __attribute__((packed))
 
@@ -268,21 +270,30 @@ typedef struct {
 } Enemy;
 typedef struct { float x, y; int kind; float t; } Item;            // 0 = Medikit, 1 = Munition, 2 = Granate, 10+n = Waffe n
 typedef struct { float x, y, z, vx, vy, vz, life, max, size, r, g, b; } Part;
-typedef struct { V3 a, b; float t; gboolean foe; } Tracer;
+typedef struct { V3 a, b; float t; gboolean ki; } Tracer;
 
-static Player pl[MAXP]; static int me; static Enemy E;               // pl[0] = Gastgeber
+static Player pl[MAXP]; static int me;                              // pl[0] = Gastgeber
+static Enemy bots[MAXBOT]; static int eb, nbots = 1;                 // eb = Bot, der gerade denkt; allein gibt es genau einen
+#define E bots[eb]
+#define EID (KI + eb)
+static int eb_first(void) { int o = eb; eb = 0; return o; }
+#define EACH_BOT for (int eb_ = eb_first(); eb < nbots || (eb = eb_, 0); eb++)      // nur ohne break und return verwenden
 #define P pl[me]                                                    // der eigene Spieler
 static char pname[MAXP][NAMELEN], feed[4][96]; static float feed_t, over_t; static int winner;
 static gboolean client;                                             // TRUE: spielt auf einem fremden Server
-static gboolean cfg_bot = TRUE; static int home_diff;
+static int cfg_max = MAXP, cfg_bots = 1, cfg_mode, cfg_team, cfg_bteam;      // LAN: Teilnehmer, davon Bots, 1 = Gruppen, eigene Gruppe und Gruppe der Bots (0 = automatisch)
+static gboolean hosting, restart, teams; static guint8 team[MAXP + MAXBOT], want[MAXP]; static int tscore[3];      // Gruppe je Teilnehmer: 0 = keine, 1 = Rot, 2 = Blau
+static const char *TN2[] = {"Automatisch", "Rot", "Blau"};
+static int home_diff;
 enum { RO_CHRIS, RO_FRED, RO_ELFI, RO_CLAUDIA, RO_EIERMANN, RO_UENI, RO_ROSI, RO_RUDI, RO_SCHNECK, RO_JOHNNY, NROB };
 static const struct { const char *file, *name, *text; float col[3], sh, hip; } ROB[NROB] = {   // col: Kleidung (im LAN Spielerfarbe), sh, hip: seitlicher Abstand von Schulter und Hüfte
-    {"chris", "Chris", "Der bärtige Bombenleger", {.50f, .80f, .34f}, .128f, .056f}, {"fred", "Fred", "KI PromtMaster", {.86f, .42f, .1f}, .118f, .052f},
+    {"chris", "Chris", "Der bärtige Bombenleger", {.50f, .80f, .34f}, .128f, .056f}, {"fred", "Fred", "KI PromtMaster", {.86f, .42f, .1f}, .118f, .08f},
     {"elfi", "Elfi", "Das Haustier", {.12f, .5f, .72f}, .11f, .05f}, {"claudia", "Claudia", "Der Zombie", {.42f, .2f, .5f}, .102f, .046f},
     {"eiermann", "EierMann", "Der Hühnerkönig", {.68f, .07f, .12f}, .112f, .055f}, {"ueni", "Üni", "Der Photovoltaik-König", {.95f, .62f, .06f}, .118f, .052f},
     {"rosi", "Rosi", "Ganz in Rosa", {.95f, .28f, .55f}, .102f, .047f}, {"rudi", "Rudi", "Der Anwalt mit Aktenkoffer", {.17f, .2f, .3f}, .118f, .052f},
     {"schneck", "Schneckchen", "Lebt das Kiffer-Dasein", {.45f, .25f, .62f}, .114f, .052f}, {"johnny", "Johnny", "Herr der Dinge", {.1f, .3f, .2f}, .118f, .052f}};
-static int cfg_rob, cfg_foe = NROB, foe; static guint8 prob[MAXP];   // cfg_foe = NROB: Zufall; foe = Typ des KI-Gegners, prob = Typ je Spieler
+static int cfg_rob, cfg_foe = NROB, foes[MAXBOT]; static guint8 prob[MAXP];      // cfg_foe = NROB: Zufall; foes = Figur je Bot, prob = Figur je Spieler
+#define foe foes[eb]
 static void send_names(void);
 static char cfg_name[NAMELEN] = "Spieler", cfg_ip[NAMELEN] = "";
 enum { EV_SHOT = 1, EV_DIE, EV_PICK, EV_SPAWN, EV_ALERT, EV_JOIN, EV_LEAVE, EV_NADE, EV_BOOM, EV_BOMB };
@@ -293,7 +304,22 @@ static void net_send_shot(float a, float dz);
 static void net_send_throw(void);
 static void select_weapon(int w);
 static int humans(void);
-static gboolean bot_on(void);
+static int nclients(void);
+/* Einheitlicher Blick auf Menschen und Bots */
+typedef struct { float x, y, z, vx, vy; gboolean active, alive; } Ent;
+static gboolean is_ki(int i) { return i >= KI && i < KI + MAXBOT; }
+static gboolean valid_id(int i) { return (i >= 0 && i < MAXP) || is_ki(i); }
+static int next_id(int i) { return i == MAXP - 1 ? KI : i + 1; }
+#define EACH_ID(i) for (int i = 0; i < KI + nbots; i = next_id(i))
+static Ent ent(int i) {
+    if (is_ki(i)) { const Enemy *b = &bots[i - KI]; gboolean on = i - KI < nbots; return (Ent){b->x, b->y, 0, b->vx, b->vy, on, on && b->alive}; }
+    if (i < 0 || i >= MAXP) return (Ent){0};
+    const Player *q = &pl[i]; return (Ent){q->x, q->y, q->z, q->vx, q->vy, q->active, q->active && q->alive};
+}
+static int grp(int i) { return !teams ? 0 : is_ki(i) ? team[MAXP + i - KI] : i >= 0 && i < MAXP ? team[i] : 0; }
+static gboolean friends(int a, int b) { return a != b && grp(a) && grp(a) == grp(b); }
+static int win_at(void) { return teams ? 2 * WIN_FRAGS : WIN_FRAGS; }
+static gboolean won(int i) { return winner == i || (teams && grp(i) && winner == WTEAM + grp(i)); }
 static gboolean lan(void);
 static void set_capture(gboolean on);
 static void cfg_save(void);
@@ -439,9 +465,9 @@ static void spark(V3 p, int n, float sp, float r, float g, float b, float size, 
         parts[pn++] = (Part){p.x, p.y, p.z, rr(-sp, sp), rr(-sp, sp), rr(-sp * .4f, sp), l, l, size * rr(.5f, 1.2f), r, g, b};
     }
 }
-static void tracer(V3 a, V3 b, gboolean foe) {
+static void tracer(V3 a, V3 b, gboolean ki) {
     if (trn == 16) memmove(tracers, tracers + 1, sizeof(Tracer) * --trn);
-    tracers[trn++] = (Tracer){a, b, .07f, foe};
+    tracers[trn++] = (Tracer){a, b, .07f, ki};
 }
 
 /* ------------------------------------------------------------------ KI */
@@ -509,10 +535,10 @@ static void patrol_goal(void) {
     }
 }
 static gboolean find_cover(void) {
-    bfs(E.x, E.y);
+    bfs(E.x, E.y); Ent T = ent(E.target);
     int best = 9; gboolean ok = FALSE;
     for (int j = 1; j < MH - 1; j++) for (int i = 1; i < MW - 1; i++)
-        if (field[j][i] < best && !clear_line(i + .5f, j + .5f, pl[E.target].x, pl[E.target].y)) { best = field[j][i]; E.gx = i + .5f; E.gy = j + .5f; ok = TRUE; }
+        if (field[j][i] < best && !clear_line(i + .5f, j + .5f, T.x, T.y)) { best = field[j][i]; E.gx = i + .5f; E.gy = j + .5f; ok = TRUE; }
     return ok;
 }
 static int find_item(int kind) {
@@ -591,13 +617,13 @@ static void set_grid(int m) {
     for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) { linkd[j][i] = 0; for (int k = 0; k < 4; k++) { int a = i + NB[k][0], b = j + NB[k][1]; if (!solid(i, j) && !solid(a, b) && (!OUTSIDE || clear_wide(i + .5f, j + .5f, a + .5f, b + .5f))) linkd[j][i] |= 1 << k; } }
 }
 static void set_map(int m);
-/* Treffer auf Spieler: nächster Getroffener entlang des Strahls, sonst -1 */
-static int ray_players(float x, float y, float z0, float ca, float sa, float dz, float *t, int skip, gboolean *head) {
+/* Treffer auf Spieler und Bots: nächster Getroffener entlang des Strahls, sonst -1 */
+static int ray_players(float x, float y, float z0, float ca, float sa, float dz, float *t, int by, gboolean *head) {
     int who = -1;
-    for (int i = 0; i < MAXP; i++) {
-        Player *q = &pl[i];
-        if (i == skip || !q->active || !q->alive) continue;
-        float al = (q->x - x) * ca + (q->y - y) * sa, pe = fabsf((q->x - x) * sa - (q->y - y) * ca), z = z0 + dz * al - q->z;
+    EACH_ID(i) {
+        Ent q = ent(i);
+        if (i == by || !q.alive || friends(i, by)) continue;        // durch die eigene Gruppe geht der Schuss hindurch
+        float al = (q.x - x) * ca + (q.y - y) * sa, pe = fabsf((q.x - x) * sa - (q.y - y) * ca), z = z0 + dz * al - q.z;
         if (al <= 0 || al >= *t) continue;
         gboolean hd = pe < .11f && z > .66f && z < .9f;
         if (hd || (pe < .19f && z > 0 && z <= .67f)) { *t = al; who = i; *head = hd; }
@@ -605,47 +631,54 @@ static int ray_players(float x, float y, float z0, float ca, float sa, float dz,
     return who;
 }
 static void hear(int i, float range) {
-    float x = pl[i].x, y = pl[i].y;
-    if (client || !E.alive || hypotf(x - E.x, y - E.y) > range) return;
-    if (E.sees && i != E.target) return;                            // ist gerade mit jemand anderem beschäftigt
-    E.target = i;
-    E.lx = x + rr(-.6f, .6f); E.ly = y + rr(-.6f, .6f); E.lvx = E.lvy = 0;
-    if (solid(E.lx, E.ly)) { E.lx = x; E.ly = y; }
-    E.has_last = TRUE; E.since = 0;
-    if (E.state == ST_PATROL || E.state == ST_SEARCH || (E.state == ST_BOMB && E.mission < 3)) E.state = ST_HUNT;
+    Ent q = ent(i);
+    if (client) return;
+    EACH_BOT {
+        if (!E.alive || i == EID || friends(i, EID) || hypotf(q.x - E.x, q.y - E.y) > range) continue;
+        if (E.sees && i != E.target) continue;                      // ist gerade mit jemand anderem beschäftigt
+        E.target = i;
+        E.lx = q.x + rr(-.6f, .6f); E.ly = q.y + rr(-.6f, .6f); E.lvx = E.lvy = 0;
+        if (solid(E.lx, E.ly)) { E.lx = q.x; E.ly = q.y; }
+        E.has_last = TRUE; E.since = 0;
+        if (E.state == ST_PATROL || E.state == ST_SEARCH || (E.state == ST_BOMB && E.mission < 3)) E.state = ST_HUNT;
+    }
 }
 /* ------------------------------------------------ Granaten und C4-Bombe */
 static int site_at(float x, float y) { for (int i = 0; i < 2; i++) if (hypotf(x - SITES[i][0], y - SITES[i][1]) < .95f) return i; return -1; }
 static int can_bomb(int i) {                                        // 1 = legen, 2 = entschärfen
-    float x = i == KI ? E.x : pl[i].x, y = i == KI ? E.y : pl[i].y;
-    if (bomb.state == B_CARRY && bomb.who == i) return site_at(x, y) >= 0 ? 1 : 0;
-    return bomb.state == B_PLANTED && bomb.who != i && hypotf(x - bomb.x, y - bomb.y) < .9f ? 2 : 0;
+    Ent q = ent(i);
+    if (bomb.state == B_CARRY && bomb.who == i) return site_at(q.x, q.y) >= 0 ? 1 : 0;
+    return bomb.state == B_PLANTED && bomb.who != i && !friends(i, bomb.who) && hypotf(q.x - bomb.x, q.y - bomb.y) < .9f ? 2 : 0;
 }
 static void award(int who, int n) {
-    if (who != KI && (who >= MAXP || !pl[who].active)) return;
-    int *f = who == KI ? &E.frags : &pl[who].frags;
-    *f = MAX(0, *f + n);
-    if (*f >= WIN_FRAGS && !over) { over = TRUE; winner = who; over_t = 8; }
+    if (!ent(who).active) return;
+    int *f = is_ki(who) ? &bots[who - KI].frags : &pl[who].frags, g = grp(who), *t = g ? &tscore[g] : f;
+    *f = MAX(0, *f + n); if (g) *t = MAX(0, *t + n);                // in Gruppen zählt die gemeinsame Summe
+    if (*t >= win_at() && !over) { over = TRUE; winner = g ? WTEAM + g : who; over_t = 8; }
 }
 static void frag(int victim, int killer, int cause) {
     if (bomb.state == B_CARRY && bomb.who == victim) { bomb.state = B_LYING; bomb.who = NOONE; bomb.prog = 0; emit((Ev){.k = EV_BOMB, .a = victim, .b = 4}); }
     award(killer, victim == killer ? -1 : 1);
-    float x = victim == KI ? E.x : pl[victim].x, y = victim == KI ? E.y : pl[victim].y;
-    emit((Ev){.k = EV_DIE, .a = victim, .b = killer, .c = cause, .x = x, .y = y});
+    Ent q = ent(victim); emit((Ev){.k = EV_DIE, .a = victim, .b = killer, .c = cause, .x = q.x, .y = q.y});
 }
+static void lose_target(int id) { EACH_BOT if (E.target == id) { E.has_last = FALSE; E.aware = 0; E.sees = FALSE; E.state = ST_PATROL; random_goal(E.x, E.y, 99); } }
 static void hurt_player(int i, float dmg, int by, int cause) {
-    if (!pl[i].active || !pl[i].alive || over) return;
+    if (!pl[i].active || !pl[i].alive || over || friends(i, by)) return;
     pl[i].hp -= dmg;
     if (pl[i].hp > 0) return;
     pl[i].hp = 0; pl[i].alive = FALSE; pl[i].dead_t = 2.5f;
-    if (i == E.target) { E.has_last = FALSE; E.aware = 0; E.sees = FALSE; E.state = ST_PATROL; random_goal(E.x, E.y, 99); }
+    lose_target(i);
     frag(i, by, cause);
 }
-static void hurt_enemy(float dmg, int by, int cause) {
-    if (!E.alive || over) return;
+static void hurt_enemy(float dmg, int by, int cause) {              // trifft den Bot eb
+    if (!E.alive || over || friends(EID, by)) return;
     E.hp -= dmg; E.since = 0;
     if (E.target == by) E.aware = fmaxf(E.aware, .8f);
-    if (E.hp <= 0) { E.alive = FALSE; E.dead_t = 2.5f; frag(KI, by, cause); }
+    if (E.hp <= 0) { E.alive = FALSE; E.dead_t = 2.5f; lose_target(EID); frag(EID, by, cause); }
+}
+static void hurt(int id, float dmg, int by, int cause) {
+    if (!is_ki(id)) { hurt_player(id, dmg, by, cause); return; }
+    int o = eb; eb = id - KI; hurt_enemy(dmg, by, cause); eb = o;
 }
 static void throw_nade(int by, float x, float y, float z, float yaw, float sp, float vz) {
     for (int i = 0; i < NNADE; i++) if (!nades[i].on) {
@@ -654,15 +687,11 @@ static void throw_nade(int by, float x, float y, float z, float yaw, float sp, f
 }
 static void explode(float x, float y, float z, float R, float dmg, int by, int cause) {
     emit((Ev){.k = EV_BOOM, .a = by, .c = cause, .x = x, .y = y, .z = z});
-    for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive) {
-        float d = hypotf(pl[i].x - x, pl[i].y - y), k = 1.15f - d / R;
-        if (k > 0 && !clear_line(x, y, pl[i].x, pl[i].y)) k *= cause == C_C4 ? .45f : .1f;
-        if (k > 0) hurt_player(i, dmg * fminf(1, k), by, cause);
-    }
-    if (E.alive) {
-        float d = hypotf(E.x - x, E.y - y), k = 1.15f - d / R;
-        if (k > 0 && !clear_line(x, y, E.x, E.y)) k *= cause == C_C4 ? .45f : .1f;
-        if (k > 0) hurt_enemy(dmg * fminf(1, k), by, cause);
+    EACH_ID(i) {
+        Ent q = ent(i); if (!q.alive) continue;
+        float d = hypotf(q.x - x, q.y - y), k = 1.15f - d / R;
+        if (k > 0 && !clear_line(x, y, q.x, q.y)) k *= cause == C_C4 ? .45f : .1f;
+        if (k > 0) hurt(i, dmg * fminf(1, k), by, cause);
     }
 }
 static void sim_nade(Nade *n, float dt) {                           // feste Schritte: fliegt auf allen Rechnern gleich
@@ -683,20 +712,20 @@ static void sim_nade(Nade *n, float dt) {                           // feste Sch
 static void place_bomb(void) {
     int i = rnd() * 3; bomb = (Bomb){.state = B_LYING, .who = NOONE, .actor = NOONE, .x = bomb_at[i][0], .y = bomb_at[i][1]};
 }
+static gboolean uses(int i) { return is_ki(i) ? bots[i - KI].use : i < MAXP && pl[i].use; }
 static void update_bomb(float dt) {
     if (bomb.state == B_NONE) { if ((bomb.t -= dt) <= 0) place_bomb(); return; }
     if (bomb.state == B_LYING) {
         int who = NOONE;
-        for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && hypotf(pl[i].x - bomb.x, pl[i].y - bomb.y) < .45f) who = i;
-        if (who == NOONE && E.alive && hypotf(E.x - bomb.x, E.y - bomb.y) < .45f) { who = KI; E.site = rnd() < .5f; }
+        EACH_ID(i) { Ent q = ent(i); if (q.alive && (who == NOONE || !is_ki(i)) && hypotf(q.x - bomb.x, q.y - bomb.y) < .45f) who = i; }
+        if (is_ki(who)) bots[who - KI].site = rnd() < .5f;
         if (who != NOONE) { bomb.state = B_CARRY; bomb.who = who; bomb.prog = 0; emit((Ev){.k = EV_BOMB, .a = who, .b = 1}); }
         return;
     }
     if (bomb.state == B_CARRY) {
-        int w = bomb.who; gboolean ki = w == KI;
-        bomb.x = ki ? E.x : pl[w].x; bomb.y = ki ? E.y : pl[w].y;
-        float v = ki ? hypotf(E.vx, E.vy) : hypotf(pl[w].vx, pl[w].vy);
-        if ((ki ? E.use : pl[w].use) && v < .8f && can_bomb(w) == 1) { bomb.actor = w; bomb.prog += dt / 3; } else { bomb.prog = 0; bomb.actor = NOONE; }
+        int w = bomb.who; Ent q = ent(w); bomb.x = q.x; bomb.y = q.y;
+        float v = hypotf(q.vx, q.vy);
+        if (uses(w) && v < .8f && can_bomb(w) == 1) { bomb.actor = w; bomb.prog += dt / 3; } else { bomb.prog = 0; bomb.actor = NOONE; }
         if (bomb.prog >= 1) {
             bomb.state = B_PLANTED; bomb.t = BOMB_TIME; bomb.prog = 0; bomb.actor = NOONE; bomb.beep = 0;
             emit((Ev){.k = EV_BOMB, .a = w, .b = 2, .c = site_at(bomb.x, bomb.y)});
@@ -705,8 +734,7 @@ static void update_bomb(float dt) {
     }
     bomb.t -= dt;
     int a = NOONE;
-    for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && pl[i].use && hypotf(pl[i].vx, pl[i].vy) < .8f && can_bomb(i) == 2 && (a == NOONE || i == bomb.actor)) a = i;
-    if (a == NOONE && E.alive && E.use && hypotf(E.vx, E.vy) < .8f && can_bomb(KI) == 2) a = KI;
+    EACH_ID(i) { Ent q = ent(i); if (q.alive && uses(i) && hypotf(q.vx, q.vy) < .8f && can_bomb(i) == 2 && (a == NOONE || i == bomb.actor)) a = i; }
     if (a != bomb.actor) bomb.prog = 0;
     bomb.actor = a;
     if (a != NOONE && (bomb.prog += dt / 5) >= 1) {
@@ -721,65 +749,100 @@ static void update_bomb(float dt) {
 /* Auftrag der KI: 1 = Bombe holen, 2 = legen, 3 = entschärfen, 4 = in Sicherheit bringen */
 static int bomb_mission(void) {
     float d = hypotf(E.x - bomb.x, E.y - bomb.y);
+    gboolean own = bomb.who == EID || friends(EID, bomb.who), first = TRUE;      // first: kein Bot der eigenen Gruppe ist näher dran
+    for (int i = 0; i < nbots; i++) if (friends(EID, KI + i) && bots[i].alive && hypotf(bots[i].x - bomb.x, bots[i].y - bomb.y) < d) first = FALSE;
+    if (bomb.state == B_LYING && !first) return 0;
     if (bomb.state == B_LYING) { E.gx = bomb.x; E.gy = bomb.y; return 1; }
-    if (bomb.state == B_CARRY && bomb.who == KI) { E.gx = SITES[E.site][0]; E.gy = SITES[E.site][1]; return 2; }
+    if (bomb.state == B_CARRY && bomb.who == EID) { E.gx = SITES[E.site][0]; E.gy = SITES[E.site][1]; return 2; }
     if (bomb.state != B_PLANTED) return 0;
-    if (bomb.who != KI && (bomb.actor == KI ? bomb.t > (1 - bomb.prog) * 5 : bomb.t > 5.5f + d / 2)) { E.gx = bomb.x; E.gy = bomb.y; return 3; }
-    if (bomb.who == KI && bomb.t > 8) return 0;
+    if (!own && !first && bomb.t > 8) return 0;
+    if (!own && first && (bomb.actor == EID ? bomb.t > (1 - bomb.prog) * 5 : bomb.t > 5.5f + d / 2)) { E.gx = bomb.x; E.gy = bomb.y; return 3; }
+    if (own && bomb.t > 8) return 0;
     float bd = -1;
     for (int i = 0; i < NSPAWN; i++) { float q = hypotf(spawns[i][0] - bomb.x, spawns[i][1] - bomb.y); if (q > bd) { bd = q; E.gx = spawns[i][0]; E.gy = spawns[i][1]; } }
     return 4;
 }
 static void enemy_shoot(void) {
     static const float sig[3] = {.105f, .062f, .034f}, dmg[3] = {5, 7, 9};
-    Player *T = &pl[E.target];
-    E.mag--;
+    Ent T_ = ent(E.target), *T = &T_;
+    E.mag--; hear(EID, 14);
     float d = hypotf(T->x - E.x, T->y - E.y);
     float s = sig[diff] * (1 + 1.2f * expf(-E.engaged * 1.3f)) + hypotf(T->vx, T->vy) * .008f;
     float a = atan2f(T->y - E.y, T->x - E.x) + gauss() * s, ca = cosf(a), sa = sinf(a);
     float z0 = .52f, dz = (T->z + .42f - z0) / d + gauss() * s * .7f;
     float t = bullet(E.x, E.y, z0, ca, sa, dz);
-    gboolean head = FALSE; int hit = ray_players(E.x, E.y, z0, ca, sa, dz, &t, -1, &head);
+    gboolean head = FALSE; int hit = ray_players(E.x, E.y, z0, ca, sa, dz, &t, EID, &head);
     if (hit >= 0) t = fmaxf(.1f, t - .15f);
     V3 m = v3(E.x + cosf(E.yaw) * .4f - sinf(E.yaw) * .07f, E.y + sinf(E.yaw) * .4f + cosf(E.yaw) * .07f, z0);
-    emit((Ev){EV_SHOT, KI, hit < 0 ? NOONE : hit, hit < 0 ? 0 : 1, m.x, m.y, m.z, E.x + ca * t * .995f, E.y + sa * t * .995f, z0 + dz * t});
-    if (hit >= 0) hurt_player(hit, dmg[diff] * rr(.8f, 1.2f), KI, W_RIFLE);
+    emit((Ev){EV_SHOT, EID, hit < 0 ? NOONE : hit, hit < 0 ? 0 : 1, m.x, m.y, m.z, E.x + ca * t * .995f, E.y + sa * t * .995f, z0 + dz * t});
+    if (hit >= 0) hurt(hit, dmg[diff] * rr(.8f, 1.2f), EID, W_RIFLE);
 }
 /* Startpunkt mit dem größten Abstand zu allen Gegnern */
 static int best_spawn(int self, float jitter) {
     int best = 0; float bd = -1;
     for (int i = 0; i < NSPAWN; i++) {
         float d = 30;
-        for (int j = 0; j < MAXP; j++) if (j != self && pl[j].active && pl[j].alive) d = fminf(d, hypotf(spawns[i][0] - pl[j].x, spawns[i][1] - pl[j].y));
-        if (self != KI && E.alive) d = fminf(d, hypotf(spawns[i][0] - E.x, spawns[i][1] - E.y));
+        EACH_ID(j) { Ent q = ent(j); if (j == self || !q.alive) continue; float e = hypotf(spawns[i][0] - q.x, spawns[i][1] - q.y); if (!friends(self, j) || e < .8f) d = fminf(d, e); }
         d += rr(0, jitter);
         if (d > bd) { bd = d; best = i; }
     }
     return best;
 }
+/* Ist der Startpunkt besetzt, daneben eine freie Stelle suchen */
+static void free_spot(int self, float *x, float *y) {
+    float X = *x, Y = *y;
+    for (int k = 0; k < 40; k++) {
+        gboolean ok = TRUE; EACH_ID(j) { Ent q = ent(j); if (j != self && q.alive && hypotf(q.x - X, q.y - Y) < .6f) ok = FALSE; }
+        if (ok) { *x = X; *y = Y; return; }
+        float a = rr(0, 2 * PI), d = rr(.6f, 1.6f); X = *x + cosf(a) * d; Y = *y + sinf(a) * d;
+        if (X < 1 || Y < 1 || X > MW - 1 || Y > MH - 1 || blocked(X, Y, .25f) || !clear_wide(*x, *y, X, Y)) { X = *x; Y = *y; }
+    }
+}
+/* ------------------------------------------------------------- Gruppen */
+static int team_size(int t, int skip) {
+    int n = 0; for (int i = 0; i < MAXP; i++) n += i != skip && pl[i].active && team[i] == t;
+    for (int i = 0; i < nbots; i++) n += MAXP + i != skip && team[MAXP + i] == t;
+    return n;
+}
+static void pick_team(int s) {                                      // s < MAXP: Spieler, sonst Bot s - MAXP
+    int t = team[s], wish = s < MAXP ? want[s] : cfg_bteam;
+    if (!teams) t = 0;
+    else if (wish) t = wish;
+    else {
+        int a = team_size(1, s), b = team_size(2, s);
+        if (!t) t = a > b ? 2 : 1;
+        else if (s >= MAXP && (t == 1 ? a > b : b > a)) t = 3 - t;  // Bots gleichen die Gruppen aus
+    }
+    if (t != team[s]) { team[s] = t; send_names(); }
+}
 static void spawn_enemy(void) {
-    int fr = E.frags, best = best_spawn(KI, 5);
-    if (cfg_foe == NROB) { foe = (int)(rnd() * NROB) % NROB; send_names(); } else if (foe != cfg_foe) { foe = cfg_foe; send_names(); }
+    if (teams || team[MAXP + eb]) pick_team(MAXP + eb);
+    int fr = E.frags, best = best_spawn(EID, 5), o = foe;
+    if (cfg_foe == NROB || eb) for (int k = 0; k < 50; k++) {       // mehrere Bots: lauter verschiedene Figuren
+        foe = (int)(rnd() * NROB) % NROB; gboolean ok = TRUE; for (int i = 0; i < nbots; i++) if (i != eb && foes[i] == foe) ok = FALSE;
+        if (ok) break;
+    } else foe = cfg_foe;
+    if (foe != o) send_names();
     E = (Enemy){.x = spawns[best][0], .y = spawns[best][1], .hp = 100, .mag = 16, .alive = TRUE, .strafe = 1, .frags = fr, .nades = 1 + diff, .nade_cd = 4};
-    E.yaw = atan2f(MH / 2.f - E.y, MW / 2.f - E.x);
+    free_spot(EID, &E.x, &E.y); E.yaw = atan2f(MH / 2.f - E.y, MW / 2.f - E.x);
     random_goal(MW / 2.f, MH / 2.f, 7);
 }
 static void pick_target(void) {
     int best = -1; float bs = 1e9f;
-    for (int i = 0; i < MAXP; i++) {
-        Player *q = &pl[i];
-        if (!q->active || !q->alive) continue;
+    EACH_ID(i) {
+        Ent q_ = ent(i), *q = &q_;
+        if (i == EID || !q->alive || friends(i, EID)) continue;
         float d = hypotf(q->x - E.x, q->y - E.y);
         gboolean v = clear_line(E.x, E.y, q->x, q->y) && (d < 1.5f || fabsf(wrap(atan2f(q->y - E.y, q->x - E.x) - E.yaw)) < 1.6f);
         float s = d + (v ? 0 : 200) - (i == E.target ? (v ? 1.5f : 100) : 0);
         if (s < bs) { bs = s; best = i; }
     }
-    if (best >= 0) E.target = best;
+    if (best >= 0) E.target = best; else if (friends(E.target, EID) || E.target == EID) E.target = NOONE;
 }
 static void update_enemy(float dt) {
     static const float react[3] = {.75f, .42f, .22f}, speed[3] = {1.9f, 2.4f, 2.8f}, turn[3] = {3.5f, 5.5f, 8};
     if (!E.alive) { if ((E.dead_t -= dt) <= 0) spawn_enemy(); return; }
-    pick_target(); Player *T = &pl[E.target];
+    pick_target(); Ent T_ = ent(E.target), *T = &T_;
     float px = T->x - E.x, py = T->y - E.y, dist = hypotf(px, py), ap = atan2f(py, px), off = fabsf(wrap(ap - E.yaw));
     E.fire_cd -= dt; E.flash -= dt; E.hurt -= dt * 4; E.revealed -= dt; E.timer -= dt; E.strafe_t -= dt;
     if (E.reload > 0 && (E.reload -= dt) <= 0) E.mag = 16;
@@ -791,7 +854,7 @@ static void update_enemy(float dt) {
     gboolean was = E.sees;
     E.sees = vis && E.aware >= 1;
     if (E.sees) {
-        if (!was && E.since > 3) emit((Ev){.k = EV_ALERT});
+        if (!was && E.since > 3) emit((Ev){.k = EV_ALERT, .a = EID});
         E.lx = T->x; E.ly = T->y; E.lvx = T->vx; E.lvy = T->vy; E.has_last = TRUE; E.since = 0; E.engaged += dt;
     } else if (vis && E.aware > .25f && (E.state == ST_PATROL || E.state == ST_SEARCH || E.state == ST_HUNT || E.state == ST_BOMB)) {
         E.lx = T->x; E.ly = T->y; E.lvx = E.lvy = 0; E.has_last = TRUE; E.since = 0; E.state = ST_HUNT;   // flüchtig gesehen: nachsehen
@@ -810,14 +873,14 @@ static void update_enemy(float dt) {
     E.use = FALSE; E.nade_cd -= dt;
     if (!E.sees && E.state != ST_RETREAT && E.state != ST_COVER) {
         float gx = E.gx, gy = E.gy; E.mission = bomb_mission();
-        if (E.mission >= 3 || (E.mission && (E.state == ST_PATROL || E.state == ST_BOMB))) E.state = ST_BOMB;
+        if (E.mission >= 3 || (E.mission == 2 && nbots > 1) || (E.mission && (E.state == ST_PATROL || E.state == ST_BOMB))) E.state = ST_BOMB;
         else { E.gx = gx; E.gy = gy; if (E.state == ST_BOMB) { E.state = ST_PATROL; patrol_goal(); } }
     }
     /* Granate dorthin, wo der Spieler zuletzt war */
     if (E.nades > 0 && E.nade_cd <= 0 && E.has_last && E.state != ST_BOMB && (E.sees ? dist > 3.2f && rnd() < dt * .35f : E.since > .7f && E.since < 3)) {
         float d = hypotf(E.lx - E.x, E.ly - E.y);
         if (d > 2.6f && d < 7.5f && clear_line(E.x, E.y, E.lx, E.ly)) {
-            E.nades--; E.nade_cd = 6; throw_nade(KI, E.x, E.y, .6f, atan2f(E.ly - E.y, E.lx - E.x) + gauss() * .06f, clampf(d * 1.05f, 2.5f, 6.5f), 1.7f);
+            E.nades--; E.nade_cd = 6; throw_nade(EID, E.x, E.y, .6f, atan2f(E.ly - E.y, E.lx - E.x) + gauss() * .06f, clampf(d * 1.05f, 2.5f, 6.5f), 1.7f);
         }
     }
     if (E.mag <= 0 && E.reload <= 0) E.reload = 1.5f;
@@ -833,6 +896,10 @@ static void update_enemy(float dt) {
         if (navigate(E.gx, E.gy, &dx, &dy) < .3f || now_t - seen_at[(int)E.gy][(int)E.gx] < 1) patrol_goal();
         break;
     case ST_COMBAT: {
+        if (nbots > 1 && bomb.state == B_CARRY && bomb.who == EID && dist > 1.5f) {      // Bombenträger im Getümmel: schießend weiter zum Bombenplatz
+            if (navigate(SITES[E.site][0], SITES[E.site][1], &dx, &dy) < .4f) { moving = FALSE; E.use = TRUE; }
+            break;
+        }
         float fx = px / dist, fy = py / dist;
         if (E.strafe_t <= 0) { E.strafe = rnd() < .5f ? -1 : 1; E.strafe_t = rr(.4f, 1.3f); }
         float f = dist > 5.5f ? .9f : dist < 2.4f ? -.8f : .1f;
@@ -868,6 +935,11 @@ static void update_enemy(float dt) {
     float mx = E.vx * dt, my = E.vy * dt;
     float nd = hypotf(E.x + mx - T->x, E.y + my - T->y);
     if (T->alive && nd < .5f && nd < dist) mx = my = 0;
+    EACH_ID(i) if (i != E.target && i != EID) {                     // anderen ausweichen statt stehen zu bleiben, sonst blockieren sich Bots im Gang
+        Ent q = ent(i); float ax = E.x - q.x, ay = E.y - q.y, d = hypotf(ax, ay); if (!q.alive || d > .5f) continue;
+        if (d < .01f) { ax = eb & 1 ? 1 : -1; ay = .5f; d = 1; }
+        float g = fminf(1, dt * 6) * (.5f - fminf(.5f, d)) + (d == 1 ? dt : 0); mx += (ax - ay * .5f) / d * g; my += (ay + ax * .5f) / d * g;
+    }
     if (move(&E.x, &E.y, mx, my, .2f) && E.state == ST_COMBAT && E.strafe_t < .9f) { E.strafe = -E.strafe; E.strafe_t = 1; }
     float v = hypotf(E.vx, E.vy), ow = E.walk;
     E.walk += v * dt * 5.5f;
@@ -890,23 +962,47 @@ static void update_enemy(float dt) {
 
 /* ------------------------------------------------------------- Spieler */
 static void spawn_player(int i) {
-    int b = best_spawn(i, 4);
-    emit((Ev){.k = EV_SPAWN, .a = i, .b = pl[i].epoch + 1, .x = spawns[b][0], .y = spawns[b][1], .X = atan2f(MH / 2.f - spawns[b][1], MW / 2.f - spawns[b][0])});
+    if (teams || team[i]) pick_team(i);
+    int b = best_spawn(i, 4); float x = spawns[b][0], y = spawns[b][1]; free_spot(i, &x, &y);
+    emit((Ev){.k = EV_SPAWN, .a = i, .b = pl[i].epoch + 1, .x = x, .y = y, .X = atan2f(MH / 2.f - y, MW / 2.f - x)});
 }
 static void send_names(void);
 static void feed_add(const char *fmt, ...);
+/* Nur Server: so viele Bots wie eingestellt; allein und ohne LAN-Spiel genau einer */
+static void sync_bots(gboolean spawn) {
+    int n = lan() ? MIN(cfg_bots, MAXP - 1 - nclients()) : 1, o = nbots, k = eb;
+    while (nbots > n) {
+        eb = nbots - 1;
+        if (bomb.who == EID) { if (bomb.state == B_CARRY) { bomb.state = B_LYING; bomb.prog = 0; } bomb.who = NOONE; }
+        E = (Enemy){0}; team[MAXP + eb] = 0; nbots--;
+    }
+    while (nbots < n) { eb = nbots++; E = (Enemy){0}; foe = NROB - 1 - eb; team[MAXP + eb] = 0; if (spawn) spawn_enemy(); }
+    eb = k < nbots ? k : 0; if (o != nbots) send_names();
+}
 static void new_game(void) {
+    if (!client) {
+        teams = lan() && cfg_mode; tscore[1] = tscore[2] = 0; memset(team, 0, sizeof team); sync_bots(FALSE); want[0] = cfg_team;
+        if (started) pl[0].active = TRUE;
+        for (int k = 0; k < 2; k++) for (int i = 0; i < MAXP; i++) if (pl[i].active && (want[i] ? 0 : 1) == k) pick_team(i);      // erst alle mit Wunsch, dann der Rest
+    }
     if (!client) { int m = cfg_map < NMAP ? cfg_map : started ? (cur_map + 1 + (int)(rnd() * (NMAP - 1))) % NMAP : cur_map; set_map(m); send_names(); }
-    E.frags = 0; E.alive = FALSE; over = FALSE; pn = trn = 0; shake = 0; trigger = FALSE;
+    EACH_BOT { E.frags = 0; E.alive = FALSE; }
+    over = FALSE; pn = trn = 0; shake = 0; trigger = FALSE;
     for (int i = 0; i < NI; i++) items[i].t = 0;
     memset(nades, 0, sizeof nades); blast_t = 0; zoom = click = FALSE; place_bomb();
     if (started) pl[0].active = TRUE;
     for (int i = 0; i < MAXP; i++) { pl[i].frags = 0; pl[i].alive = FALSE; }
     for (int i = 0; i < MAXP; i++) if (pl[i].active) spawn_player(i);
-    if (bot_on()) spawn_enemy();
+    EACH_BOT spawn_enemy();
     if (started && !client) feed_add("Karte: %s – %s", MAPS[cur_map].name, MAPS[cur_map].text);
 }
-static const char *who_name(int i) { return i == KI ? "KI" : i < MAXP && pname[i][0] ? pname[i] : "?"; }
+static const char *who_name(int i) {
+    static char b[MAXBOT][32];
+    if (i == NOONE) return "Die Bombe";                             // ihr Leger hat das Spiel verlassen
+    if (!is_ki(i)) return i >= 0 && i < MAXP && pname[i][0] ? pname[i] : "?";
+    if (nbots < 2) return "KI";
+    g_snprintf(b[i - KI], sizeof b[0], "KI %s", ROB[foes[i - KI]].name); return b[i - KI];
+}
 static void feed_add(const char *fmt, ...) {
     memmove(feed[1], feed[0], sizeof feed - sizeof feed[0]);
     va_list ap; va_start(ap, fmt); g_vsnprintf(feed[0], sizeof feed[0], fmt, ap); va_end(ap);
@@ -920,22 +1016,21 @@ static void apply_event(const Ev *e) {
     case EV_SHOT: {
         int hit = e->c & 3, w = e->c >> 4; gboolean more = e->c >> 2 & 1;     // more = weitere Schrotkugel
         V3 f = v3(e->x, e->y, e->z), h = v3(e->X, e->Y, e->Z);
-        if (a == KI) { E.flash = .06f; E.revealed = 2; play_at(S_ESHOT, E.x, E.y, .9f); }
+        if (is_ki(a)) { Enemy *q = &bots[a - KI]; q->flash = .06f; q->revealed = 2; play_at(S_ESHOT, q->x, q->y, .9f); }
         else if (a == me) { float c = cosf(P.yaw), s = sinf(P.yaw); f = v3(P.x + c * .35f - s * .09f, P.y + s * .35f + c * .09f, P.z + EYE - .07f + .35f * tanf(P.pitch)); }
         else { pl[a].flash = .06f; pl[a].revealed = 2; if (!more) play_at(WP[w].snd, pl[a].x, pl[a].y, .9f); }
-        tracer(f, h, a == KI);
+        tracer(f, h, is_ki(a));
         if (!hit && OUTSIDE && hypotf(h.x - f.x, h.y - f.y) > 38) break;     // in den Himmel geschossen
-        if (!hit) { if (a == KI) spark(h, 7, 1, 1, .45f, .25f, .012f, .35f); else spark(h, 9, 1.1f, 1, .8f, .4f, .012f, .4f); break; }
+        if (!hit) { if (is_ki(a)) spark(h, 7, 1, 1, .45f, .25f, .012f, .35f); else spark(h, 9, 1.1f, 1, .8f, .4f, .012f, .4f); break; }
         if (b != me) spark(h, 12, 1.4f, .4f, .8f, 1, .014f, .45f);
-        if (b == KI) E.hurt = 1; else if (b < MAXP) pl[b].hurt = 1;
+        if (is_ki(b)) bots[b - KI].hurt = 1; else if (b < MAXP) pl[b].hurt = 1;
         if (b == me) {
-            float x = a == KI ? E.x : pl[a].x, y = a == KI ? E.y : pl[a].y;
-            P.hurt_dir = atan2f(y - P.y, x - P.x); shake = .5f; play(S_HURT, .8f, .8f);
+            Ent q = ent(a); P.hurt_dir = atan2f(q.y - P.y, q.x - P.x); shake = .5f; play(S_HURT, .8f, .8f);
         }
         if (a == me) { P.hitmark = .18f; P.headmark = hit == 2; if (!more || hit == 2) play(S_HIT, .7f, .7f); }
         break; }
     case EV_DIE:
-        if (a == KI) E.alive = FALSE; else { pl[a].alive = FALSE; pl[a].dead_t = 2.5f; }
+        if (is_ki(a)) bots[a - KI].alive = FALSE; else { pl[a].alive = FALSE; pl[a].dead_t = 2.5f; }
         if (a == me) { trigger = zoom = click = FALSE; play(S_BOOM, .6f, .6f); }
         else {
             for (int i = 0; i < 6; i++) spark(v3(e->x, e->y, .15f + i * .12f), 26, 2, i & 1 ? 1 : .5f, i & 1 ? .5f : .55f, i & 1 ? .15f : .6f, .026f, 1.1f);
@@ -972,7 +1067,7 @@ static void apply_event(const Ev *e) {
         spark(c, big ? 90 : 26, big ? 2.6f : 1.1f, 1, .5f, .12f, big ? .28f : .15f, big ? .9f : .45f);
         blast_x = e->x; blast_y = e->y; blast_t = 1; blast_p = big ? 12 : 5;
         shake = fmaxf(shake, clampf((big ? 3 : 1.4f) - d * .22f, 0, 2)); play_at(big ? S_BIGBOOM : S_BOOM, e->x, e->y, big ? 3.5f : 1.8f);
-        if (P.alive && d < R * 1.1f && clear_line(e->x, e->y, P.x, P.y)) { P.hurt = 1; P.hurt_dir = atan2f(e->y - P.y, e->x - P.x); }
+        if (P.alive && !friends(a, me) && d < R * 1.1f && clear_line(e->x, e->y, P.x, P.y)) { P.hurt = 1; P.hurt_dir = atan2f(e->y - P.y, e->x - P.x); }
         break; }
     case EV_BOMB:
         if (b == 1) { feed_add(a == me ? "Du hast die Bombe – bring sie zu A oder B" : "%s hat die Bombe", who_name(a)); if (a == me) play(S_PICK, .7f, .7f); }
@@ -980,7 +1075,7 @@ static void apply_event(const Ev *e) {
         else if (b == 3) { feed_add("%s hat die Bombe entschärft  (+2)", who_name(a)); play(S_PICK, 1, 1); }
         else feed_add("Die Bombe wurde fallen gelassen");
         break;
-    case EV_ALERT: play_at(S_ALERT, E.x, E.y, .8f); break;
+    case EV_ALERT: if (!friends(a, me)) { Ent q = ent(a); play_at(S_ALERT, q.x, q.y, .8f); } break;
     case EV_JOIN: feed_add("%s ist beigetreten", who_name(a)); play(S_PICK, .5f, .5f); break;
     case EV_LEAVE: feed_add("%s ist gegangen", who_name(a)); break;
     }
@@ -1015,22 +1110,14 @@ static void fire(int i, float x, float y, float z, float a0, float dz0, int w) {
         float a = a0 + gauss() * q->pspread, dz = dz0 + gauss() * q->pspread, ca = cosf(a), sa = sinf(a), z0 = z + EYE;
         float t = bullet(x, y, z0, ca, sa, dz);
         gboolean head = FALSE; int v = ray_players(x, y, z0, ca, sa, dz, &t, i, &head);
-        if (E.alive) {
-            float al = (E.x - x) * ca + (E.y - y) * sa, pe = fabsf((E.x - x) * sa - (E.y - y) * ca), h = z0 + dz * al;
-            if (al > 0 && al < t) {
-                gboolean hd = pe < .11f && h > .66f && h < .9f;
-                if (hd || (pe < .19f && h > 0 && h <= .67f)) { v = KI; head = hd; t = al; }
-            }
-        }
         float dmg = head ? q->head : q->dmg;
         if (q->pellets > 1) dmg *= clampf(1.25f - t * .11f, .35f, 1);      // Schrot verliert auf Entfernung
         if (v >= 0) t = fmaxf(.05f, t - .1f);
         float gx = cosf(a0) * .4f - sinf(a0) * .07f, gy = sinf(a0) * .4f + cosf(a0) * .07f;
         emit((Ev){EV_SHOT, i, v < 0 ? NOONE : v, (v < 0 ? 0 : head ? 2 : 1) | (n > 0) << 2 | w << 4, x + gx, y + gy, z + .52f, x + ca * t * .995f, y + sa * t * .995f, z0 + dz * t});
         if (v < 0) continue;
-        if (v != KI) { hurt_player(v, dmg, i, w); continue; }
-        if (rnd() < .4f / q->pellets) { E.strafe = -E.strafe; E.strafe_t = rr(.4f, .9f); }   // ausweichen
-        hurt_enemy(dmg, i, w);
+        if (is_ki(v) && rnd() < .4f / q->pellets) { Enemy *b = &bots[v - KI]; b->strafe = -b->strafe; b->strafe_t = rr(.4f, .9f); }   // ausweichen
+        hurt(v, dmg, i, w);
     }
 }
 static void player_shoot(void) {
@@ -1085,9 +1172,9 @@ static void update_local(float dt) {
     P.yaw = wrap(P.yaw + (keys[K_RIGHT] - keys[K_LEFT]) * 2.4f * dt);
     P.pitch = clampf(P.pitch + (keys[K_UP] - keys[K_DOWN]) * 1.4f * dt, -.75f, .75f);
     float mx = P.vx * dt, my = P.vy * dt;
-    for (int i = -1; i < MAXP; i++) {                               // nicht durch andere hindurchlaufen
-        if (i < 0 ? !E.alive : (i == me || !pl[i].active || !pl[i].alive)) continue;
-        float ox = i < 0 ? E.x : pl[i].x, oy = i < 0 ? E.y : pl[i].y;
+    EACH_ID(i) {                                                    // nicht durch andere hindurchlaufen
+        Ent q = ent(i); if (i == me || !q.alive) continue;
+        float ox = q.x, oy = q.y;
         float d0 = hypotf(P.x - ox, P.y - oy), d1 = hypotf(P.x + mx - ox, P.y + my - oy);
         if (d1 < .5f && d1 < d0) mx = my = 0;
     }
@@ -1122,28 +1209,30 @@ static void update_world(float dt) {
             if (j != me) { if (k == 2) q->nades = MIN(3, q->nades + 2); if (k >= 10) q->own |= 1 << w; }
             it->t = k >= 10 ? 25 : 15; emit((Ev){.k = EV_PICK, .a = j, .b = i});
         }
-        if (it->t <= 0 && E.alive && !it->kind && E.hp < 70 && hypotf(E.x - it->x, E.y - it->y) < .45f) {
-            E.hp = fminf(100, E.hp + 50); it->t = 15; emit((Ev){.k = EV_PICK, .a = KI, .b = i});
+        EACH_BOT if (it->t <= 0 && E.alive && !it->kind && E.hp < 70 && hypotf(E.x - it->x, E.y - it->y) < .45f) {
+            E.hp = fminf(100, E.hp + 50); it->t = 15; emit((Ev){.k = EV_PICK, .a = EID, .b = i});
         }
     }
     for (int i = 0; i < MAXP; i++) if (pl[i].active && !pl[i].alive && pl[i].dead_t <= 0) spawn_player(i);
     for (int i = 0; i < NNADE; i++) if (nades[i].on && nades[i].fuse <= 0) {
         Nade n = nades[i]; explode(n.x, n.y, n.z, 2.4f, 115, n.by, C_NADE); nades[i].on = FALSE;
     }
-    if (bot_on()) update_enemy(dt); else { if (bomb.state == B_CARRY && bomb.who == KI) { bomb.state = B_LYING; bomb.who = NOONE; } E.alive = FALSE; }
+    if (teams && !lan()) { teams = FALSE; memset(team, 0, sizeof team); }      // alle Gäste sind gegangen
+    sync_bots(TRUE);
+    EACH_BOT if (!over) update_enemy(dt);
     update_bomb(dt);
 }
 static void update(float dt) {
     update_fx(dt);
     if (over) {
         over_t -= dt;
-        if (!client && humans() > 1 && over_t <= 0) new_game();     // im LAN geht es automatisch weiter
+        if (!client && lan() && over_t <= 0) new_game();     // im LAN geht es automatisch weiter
         return;
     }
     update_local(dt);
     if (!client) { update_world(dt); return; }
-    E.flash -= dt; E.hurt -= dt * 4; E.revealed -= dt;
-    if (E.alive) {
+    EACH_BOT {
+        E.flash -= dt; E.hurt -= dt * 4; E.revealed -= dt; if (!E.alive) continue;
         float k = fminf(1, dt * 18), ow = E.walk; E.gx += E.vx * dt; E.gy += E.vy * dt;     // Client: gx/gy = gemeldete Position
         if (hypotf(E.gx - E.x, E.gy - E.y) > 1.5f) k = 1;
         E.x += (E.gx - E.x) * k; E.y += (E.gy - E.y) * k; E.walk += hypotf(E.vx, E.vy) * dt * 5.5f;
@@ -1157,30 +1246,31 @@ static void update(float dt) {
  * Rahmen: u16 Länge (Typ + Nutzdaten), u8 Typ, Nutzdaten fester Größe. Alles Empfangene wird geprüft. */
 #define PORT_BASE 45454
 #define NPORTS 4
-#define PROTO 5
+#define PROTO 6
 #define MAGIC 0x4E484F4Au
-enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
-typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;
+enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, C_TEAM, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
+typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;      // rob: untere 4 Bit Figur, obere 4 Bit gewünschte Gruppe
 typedef struct { guint8 epoch, weapon, need, flags; float x, y, z, vx, vy, yaw, pitch; } PACKED MState;
 typedef struct { guint8 epoch, weapon; float yaw, dz; } PACKED MShot;
 typedef struct { guint8 id; } PACKED MId;
-typedef struct { char n[MAXP][NAMELEN]; guint8 rob[MAXP], foe, map; } PACKED MNames;
+typedef struct { char n[MAXP][NAMELEN]; guint8 rob[MAXP], bot[MAXBOT], team[MAXP + MAXBOT], teams, map; } PACKED MNames;
 typedef struct { guint8 active, alive, frags, reload; float x, y, z, vx, vy, yaw, pitch, hp; } PACKED SPl;
-typedef struct { guint8 over, winner, diff, items, ealive, efrags, estate, ereload, items2, bstate, bwho, bactor; float over_t, ex, ey, evx, evy, eyaw, bx, by, bt, bprog; SPl p[MAXP]; } PACKED MSnap;
-typedef struct { guint32 magic; guint16 ver; guint8 reply, players; guint32 inst; guint16 port; char name[NAMELEN]; } PACKED Disc;
+typedef struct { guint8 alive, frags, state, reload; float x, y, vx, vy, yaw; } PACKED SBot;
+typedef struct { guint8 over, winner, diff, items, items2, bstate, bwho, bactor, nbots, score[2]; float over_t, bx, by, bt, bprog; SPl p[MAXP]; SBot b[MAXBOT]; } PACKED MSnap;
+typedef struct { guint32 magic; guint16 ver; guint8 reply, players, max, bots, teams; guint32 inst; guint16 port; char name[NAMELEN]; } PACKED Disc;
 typedef struct { int fd, id; gboolean dead, connecting; guint8 in[8192]; int inl; GByteArray *out; gint64 since, last; } Conn;
 #define NCONN (MAXP + 4)
 static Conn conns[NCONN], up;                                       // up = Verbindung zum fremden Server
 static int lfd = -1, dfd = -1, qfd = -1, port_base = PORT_BASE, my_port;
 static guint32 inst; static char my_addr[64], net_msg[128];
 static guint32 bcast[12]; static int nbcast;
-typedef struct { guint32 inst, ip; int port, players; char name[NAMELEN]; gint64 seen; } Found;
+typedef struct { guint32 inst, ip; int port, players, max, bots; gboolean teams; char name[NAMELEN]; gint64 seen; } Found;
 static Found found[4];
 
 static int humans(void) { int n = 0; for (int i = 0; i < MAXP; i++) n += pl[i].active; return n; }
 static int nclients(void) { int n = 0; for (int i = 0; i < NCONN; i++) n += conns[i].fd >= 0 && conns[i].id > 0; return n; }
-static gboolean lan(void) { return client || nclients() > 0; }
-static gboolean bot_on(void) { return cfg_bot || humans() < 2; }
+static gboolean lan(void) { return client || hosting || nclients() > 0; }
+static int seats(void) { return cfg_max - cfg_bots; }               // Plätze für Menschen, Gastgeber eingeschlossen
 static gboolean fin(const float *f, int n) {                        // isfinite() ist unter -ffast-math wirkungslos
     for (int i = 0; i < n; i++) { guint32 u; memcpy(&u, f + i, 4); if ((u & 0x7f800000) == 0x7f800000) return FALSE; }
     return TRUE;
@@ -1217,9 +1307,10 @@ static void conn_send(Conn *c, guint8 type, const void *p, int len) {
 }
 static void to_all(guint8 type, const void *p, int len) { for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0 && conns[i].id > 0) conn_send(&conns[i], type, p, len); }
 static void net_broadcast_event(const Ev *e) { if (!client) to_all(S_EVENT, e, sizeof *e); }
-static void send_names(void) { MNames m; memcpy(m.n, pname, sizeof m.n); memcpy(m.rob, prob, sizeof m.rob); m.foe = foe; m.map = cur_map; to_all(S_NAMES, &m, sizeof m); }
+static void send_names(void) { MNames m; memcpy(m.n, pname, sizeof m.n); memcpy(m.rob, prob, sizeof m.rob); for (int i = 0; i < MAXBOT; i++) m.bot[i] = foes[i]; memcpy(m.team, team, sizeof team); m.teams = teams; m.map = cur_map; to_all(S_NAMES, &m, sizeof m); }
 static void net_send_shot(float a, float dz) { MShot m = {P.epoch, P.weapon, a, dz}; conn_send(&up, C_SHOT, &m, sizeof m); }
 
+static void net_send_team(void) { MId m = {cfg_team}; conn_send(&up, C_TEAM, &m, sizeof m); }
 static void net_send_throw(void) { MShot m = {P.epoch, 0, P.yaw, P.pitch}; conn_send(&up, C_THROW, &m, sizeof m); }
 
 static void drop_client(Conn *c) {
@@ -1227,7 +1318,7 @@ static void drop_client(Conn *c) {
     if (id > 0) {
         if (bomb.state == B_CARRY && bomb.who == id) { bomb.state = B_LYING; bomb.who = NOONE; bomb.prog = 0; }
         if (bomb.who == id) bomb.who = NOONE;
-        pl[id].active = pl[id].alive = FALSE; emit((Ev){.k = EV_LEAVE, .a = id}); if (E.target == id) { E.sees = FALSE; E.aware = 0; } }
+        pl[id].active = pl[id].alive = FALSE; emit((Ev){.k = EV_LEAVE, .a = id}); team[id] = want[id] = 0; EACH_BOT if (E.target == id) { E.sees = FALSE; E.aware = 0; } }
 }
 /* --- Nachrichten beim Server */
 static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
@@ -1238,10 +1329,10 @@ static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
         if (m.magic != MAGIC) return FALSE;
         if (m.ver != PROTO) r.id = 1; else if (client || up.fd >= 0) r.id = 2;
         int id = 0; for (int i = 1; i < MAXP && !id; i++) if (!pl[i].active) id = i;
-        if (!r.id && !id) r.id = 3;
+        if (!r.id && (!id || 1 + nclients() >= seats())) r.id = 3;
         if (r.id) { conn_send(c, S_REJECT, &r, sizeof r); return FALSE; }
-        gboolean fresh = over || (!started && nclients() == 0);
-        c->id = id; clean_name(pname[id], m.name); prob[id] = m.rob < NROB ? m.rob : 0;
+        gboolean fresh = over || ((!started || (cfg_mode && !teams)) && nclients() == 0);
+        c->id = id; clean_name(pname[id], m.name); prob[id] = (m.rob & 15) < NROB ? m.rob & 15 : 0; want[id] = m.rob >> 4 < 3 ? m.rob >> 4 : 0; team[id] = 0;
         for (int i = 0; i < MAXP; i++) if (i != id && (i == 0 || pl[i].active) && !strcmp(pname[i], pname[id])) {
             char b[NAMELEN + 8]; g_snprintf(b, sizeof b, "%.18s %d", pname[id], id + 1); clean_name(pname[id], b); break;
         }
@@ -1262,6 +1353,7 @@ static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
         q->need = m.need; q->reload = m.flags & 1 ? .5f : 0; q->use = m.flags >> 1 & 1;
         return TRUE;
     }
+    if (type == C_TEAM && len == 1) { want[c->id] = MIN(d[0], 2); return TRUE; }      // gilt ab dem nächsten Einstieg
     if (type == C_THROW && len == sizeof(MShot)) {
         MShot m; memcpy(&m, d, sizeof m);
         if (!fin_at(&m, offsetof(MShot, yaw), 2)) return FALSE;
@@ -1294,28 +1386,32 @@ static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
     }
     if (type == S_WELCOME && len == 1 && !client) {
         if (d[0] == 0 || d[0] >= MAXP) return FALSE;
-        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); E = (Enemy){0};
+        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); memset(bots, 0, sizeof bots); eb = nbots = 0;
         P.active = TRUE; P.x = bomb_at[2][0]; P.y = bomb_at[2][1]; net_msg[0] = 0; cfg_save(); set_capture(TRUE); return TRUE;
     }
     if (!client) return FALSE;
-    if (type == S_NAMES && len == sizeof(MNames)) { for (int i = 0; i < MAXP; i++) { char t[NAMELEN]; memcpy(t, d + i * NAMELEN, NAMELEN); clean_name(pname[i], t); prob[i] = MIN(d[offsetof(MNames, rob) + i], NROB - 1); } foe = MIN(d[offsetof(MNames, foe)], NROB - 1); set_map(MIN(d[offsetof(MNames, map)], NMAP - 1)); return TRUE; }
+    if (type == S_NAMES && len == sizeof(MNames)) { for (int i = 0; i < MAXP; i++) { char t[NAMELEN]; memcpy(t, d + i * NAMELEN, NAMELEN); clean_name(pname[i], t); prob[i] = MIN(d[offsetof(MNames, rob) + i], NROB - 1); } for (int i = 0; i < MAXBOT; i++) foes[i] = MIN(d[offsetof(MNames, bot) + i], NROB - 1); for (int i = 0; i < MAXP + MAXBOT; i++) team[i] = MIN(d[offsetof(MNames, team) + i], 2); teams = !!d[offsetof(MNames, teams)]; set_map(MIN(d[offsetof(MNames, map)], NMAP - 1)); return TRUE; }
     if (type == S_EVENT && len == sizeof(Ev)) {
         Ev e; memcpy(&e, d, sizeof e);
-        if (!fin_at(&e, offsetof(Ev, x), 6) || (e.a >= MAXP && e.a != KI)) return FALSE;
-        if (e.k == EV_PICK ? e.b >= NI : e.k == EV_SPAWN ? e.a == KI : e.k == EV_NADE ? e.b >= NNADE : e.k == EV_SHOT || e.k == EV_DIE ? (e.k == EV_SHOT && e.c >> 4 >= NW) || (e.b >= MAXP && e.b != KI && e.b != NOONE) : 0) return FALSE;
+        if (!fin_at(&e, offsetof(Ev, x), 6) || (!valid_id(e.a) && !(e.k == EV_BOOM && e.a == NOONE))) return FALSE;      // NOONE: der Bombenleger hat das Spiel verlassen
+        if (e.k == EV_PICK ? e.b >= NI : e.k == EV_SPAWN || e.k == EV_JOIN || e.k == EV_LEAVE ? e.a >= MAXP : e.k == EV_NADE ? e.b >= NNADE : e.k == EV_SHOT || e.k == EV_DIE ? (e.k == EV_SHOT && e.c >> 4 >= NW) || (!valid_id(e.b) && e.b != NOONE) : 0) return FALSE;
         e.x = clampf(e.x, 1, MW - 1); e.y = clampf(e.y, 1, MH - 1); e.X = clampf(e.X, -80, 80); e.Y = clampf(e.Y, -80, 80); e.z = clampf(e.z, 0, 8); e.Z = clampf(e.Z, -50, 50);
         apply_event(&e); return TRUE;
     }
     if (type == S_SNAP && len == sizeof(MSnap)) {
         MSnap m; memcpy(&m, d, sizeof m);
-        if (!fin_at(&m, offsetof(MSnap, over_t), 6)) return FALSE;
+        if (!fin_at(&m, offsetof(MSnap, over_t), 1) || m.nbots > MAXBOT) return FALSE;
         over = !!m.over; winner = m.winner; over_t = m.over_t; diff = MIN(m.diff, 2);
         for (int i = 0; i < NI; i++) items[i].t = (m.items | m.items2 << 8) >> i & 1 ? 0 : 1;
-        if (!fin_at(&m, offsetof(MSnap, bx), 4) || m.bstate > B_PLANTED || (m.bwho >= MAXP && m.bwho < NOONE) || (m.bactor >= MAXP && m.bactor < NOONE)) return FALSE;
+        if (!fin_at(&m, offsetof(MSnap, bx), 4) || m.bstate > B_PLANTED || (!valid_id(m.bwho) && m.bwho != NOONE) || (!valid_id(m.bactor) && m.bactor != NOONE)) return FALSE;
         bomb.state = m.bstate; bomb.who = m.bwho; bomb.actor = m.bactor; bomb.x = clampf(m.bx, 1, MW - 1); bomb.y = clampf(m.by, 1, MH - 1); bomb.t = clampf(m.bt, 0, 60); bomb.prog = clampf(m.bprog, 0, 1);
-        gboolean was = E.alive; E.alive = !!m.ealive; E.frags = m.efrags; E.state = MIN(m.estate, ST_BOMB); E.reload = m.ereload ? 1 : 0;
-        E.gx = clampf(m.ex, 1, MW - 1); E.gy = clampf(m.ey, 1, MH - 1); E.vx = clampf(m.evx, -5, 5); E.vy = clampf(m.evy, -5, 5); E.yaw = remainderf(m.eyaw, 2 * PI);
-        if (!was) { E.x = E.gx; E.y = E.gy; E.hurt = E.flash = E.revealed = 0; }
+        nbots = m.nbots; tscore[1] = m.score[0]; tscore[2] = m.score[1];
+        for (int i = 0; i < nbots; i++) {
+            const SBot *s = &m.b[i]; Enemy *q = &bots[i]; if (!fin_at(s, offsetof(SBot, x), 5)) return FALSE;
+            gboolean was = q->alive; q->alive = !!s->alive; q->frags = s->frags; q->state = MIN(s->state, ST_BOMB); q->reload = s->reload ? 1 : 0;      // gx/gy = gemeldete Position
+            q->gx = clampf(s->x, 1, MW - 1); q->gy = clampf(s->y, 1, MH - 1); q->vx = clampf(s->vx, -5, 5); q->vy = clampf(s->vy, -5, 5); q->yaw = remainderf(s->yaw, 2 * PI);
+            if (!was) { q->x = q->gx; q->y = q->gy; q->hurt = q->flash = q->revealed = 0; }
+        }
         for (int i = 0; i < MAXP; i++) {
             const SPl *s = &m.p[i]; Player *q = &pl[i];
             if (!fin_at(s, offsetof(SPl, x), 8)) return FALSE;
@@ -1378,6 +1474,7 @@ static void net_init(void) {
 }
 static void net_connect(guint32 ip, int port) {
     if (client || up.fd >= 0) leave_server(NULL);
+    hosting = FALSE;
     if (port == my_port && (ip == htonl(INADDR_LOOPBACK) || ip == inet_addr(my_addr))) { g_strlcpy(net_msg, "Das ist dein eigener Server", sizeof net_msg); return; }
     for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0) drop_client(&conns[i]);
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1410,7 +1507,7 @@ static void net_discovery(void) {
         ssize_t n = recvfrom(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, &al);
         if (n < 0) break;
         if (n != sizeof q || q.magic != MAGIC || q.reply || q.inst == inst || client || up.fd >= 0) continue;
-        q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = humans(), .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
+        q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = 1 + nclients(), .max = seats(), .bots = cfg_bots, .teams = cfg_mode, .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
         sendto(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, al);
     }
     for (int i = 0; qfd >= 0 && i < 32; i++, al = sizeof a) {
@@ -1421,8 +1518,8 @@ static void net_discovery(void) {
         for (int k = 0; k < 4 && !f; k++) if (found[k].seen && found[k].inst == q.inst) f = &found[k];
         for (int k = 0; k < 4 && !f; k++) if (!found[k].seen) f = &found[k];
         if (!f) continue;
-        if (f->seen && a.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) { f->seen = t; f->players = q.players; continue; }
-        *f = (Found){.inst = q.inst, .ip = a.sin_addr.s_addr, .port = q.port, .players = MIN(q.players, MAXP), .seen = t}; clean_name(f->name, q.name);
+        if (f->seen && a.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) { f->seen = t; f->players = q.players; f->max = q.max; f->bots = q.bots; f->teams = q.teams; continue; }
+        *f = (Found){.inst = q.inst, .ip = a.sin_addr.s_addr, .port = q.port, .players = MIN(q.players, MAXP), .max = MIN(q.max, MAXP), .bots = MIN(q.bots, MAXBOT), .teams = !!q.teams, .seen = t}; clean_name(f->name, q.name);
     }
     for (int k = 0; k < 4; k++) if (found[k].seen && t - found[k].seen > 4 * G_USEC_PER_SEC) found[k].seen = 0;
 }
@@ -1444,7 +1541,7 @@ static void net_poll(void) {
         if (poll(&p, 1, 0) > 0) {
             int e = 0; socklen_t l = sizeof e; getsockopt(up.fd, SOL_SOCKET, SO_ERROR, &e, &l);
             if (e) { leave_server(e == ECONNREFUSED ? "Dort läuft kein Spiel" : "Server nicht erreichbar"); return; }
-            up.connecting = FALSE; MHello m = {.magic = MAGIC, .ver = PROTO, .rob = cfg_rob}; g_strlcpy(m.name, cfg_name, NAMELEN); conn_send(&up, C_HELLO, &m, sizeof m);
+            up.connecting = FALSE; MHello m = {.magic = MAGIC, .ver = PROTO, .rob = cfg_rob | cfg_team << 4}; g_strlcpy(m.name, cfg_name, NAMELEN); conn_send(&up, C_HELLO, &m, sizeof m);
         } else if (t - up.since > 5 * G_USEC_PER_SEC) { leave_server("Keine Antwort – IP und Firewall des Servers prüfen"); return; }
     } else {
         conn_read(&up); if (up.fd < 0) return;
@@ -1460,8 +1557,9 @@ static void net_send(void) {
         MState m = {P.epoch, P.weapon, P.need, (P.reload > 0) | (P.use ? 2 : 0), P.x, P.y, P.z, P.vx, P.vy, P.yaw, P.pitch};
         if (up.out->len == 0) conn_send(&up, C_STATE, &m, sizeof m);
     } else if (nclients()) {
-        MSnap m = {.over = over, .winner = winner, .diff = diff, .ealive = E.alive, .efrags = E.frags, .estate = E.state, .ereload = E.reload > 0,
-            .bstate = bomb.state, .bwho = bomb.who, .bactor = bomb.actor, .bx = bomb.x, .by = bomb.y, .bt = bomb.t, .bprog = bomb.prog, .over_t = over_t, .ex = E.x, .ey = E.y, .evx = E.vx, .evy = E.vy, .eyaw = E.yaw};
+        MSnap m = {.over = over, .winner = winner, .diff = diff, .nbots = nbots, .score = {tscore[1], tscore[2]},
+            .bstate = bomb.state, .bwho = bomb.who, .bactor = bomb.actor, .bx = bomb.x, .by = bomb.y, .bt = bomb.t, .bprog = bomb.prog, .over_t = over_t};
+        for (int i = 0; i < nbots; i++) { const Enemy *q = &bots[i]; m.b[i] = (SBot){q->alive, q->frags, q->state, q->reload > 0, q->x, q->y, q->vx, q->vy, q->yaw}; }
         for (int i = 0; i < NI; i++) if (items[i].t <= 0) { if (i < 8) m.items |= 1 << i; else m.items2 |= 1 << (i - 8); }
         for (int i = 0; i < MAXP; i++) { Player *q = &pl[i]; m.p[i] = (SPl){q->active, q->alive, q->frags, (q->reload > 0) | q->weapon << 1, q->x, q->y, q->z, q->vx, q->vy, q->yaw, q->pitch, q->hp}; }
         for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0 && conns[i].id > 0 && conns[i].out->len == 0) conn_send(&conns[i], S_SNAP, &m, sizeof m);
@@ -2565,14 +2663,19 @@ static void draw_bot(const Bot *q) {
     draw_gun(q->gun, &gun, &f);
     if (q->flash > 0) add_glow(&f, xf_pt(&gun, v3(WP[q->gun].muz + .05f, 0, .02f)), .16f);
 }
+/* Farbe eines Teilnehmers: Gruppe, sonst Spielerfarbe oder Kleidung des Bots */
+static const float *pcol(int i) {
+    static const float TC[3][3] = {{0}, {.9f, .13f, .1f}, {.12f, .38f, 1}};
+    return grp(i) ? TC[grp(i)] : is_ki(i) ? ROB[foes[i - KI]].col : PCOL[i];
+}
 static void draw_enemy(void) {
     static const float col[7][3] = {{.2f, .8f, 1}, {1, .12f, .08f}, {1, .6f, .1f}, {1, .85f, .2f}, {.8f, .3f, 1}, {.2f, 1, .4f}, {1, 1, 1}};
-    draw_bot(&(Bot){W_RIFLE, E.x, E.y, 0, E.yaw, hypotf(E.vx, E.vy), E.walk, E.flash, E.hurt, E.reload > 0, col[E.state], ROB[foe].col, foe});
+    draw_bot(&(Bot){W_RIFLE, E.x, E.y, 0, E.yaw, hypotf(E.vx, E.vy), E.walk, E.flash, E.hurt, E.reload > 0, teams ? pcol(EID) : col[E.state], pcol(EID), foe});
 }
 static void draw_players(void) {
     for (int i = 0; i < MAXP; i++) if (i != me && pl[i].active && pl[i].alive && visible(pl[i].x, pl[i].y, .6f)) {
         Player *q = &pl[i];
-        draw_bot(&(Bot){q->weapon, q->x, q->y, q->z, q->yaw, hypotf(q->vx, q->vy), q->walk, q->flash, q->hurt, q->reload > 0, PCOL[i], PCOL[i], prob[i]});
+        draw_bot(&(Bot){q->weapon, q->x, q->y, q->z, q->yaw, hypotf(q->vx, q->vy), q->walk, q->flash, q->hurt, q->reload > 0, pcol(i), pcol(i), prob[i]});
     }
 }
 /* Nur zeichnen, was im Bild liegt und nicht komplett hinter Wänden steckt */
@@ -2615,7 +2718,7 @@ static void draw_items(void) {
 static void draw_fx(void) {
     for (int i = 0; i < trn; i++) {
         Tracer *t = &tracers[i]; Frame f = world_frame(0, 0, 0, 0);
-        Prim p = {CAP, t->a, t->b, t->foe ? .007f : .004f, 1, t->foe ? .35f : .85f, t->foe ? .2f : .5f, 1};
+        Prim p = {CAP, t->a, t->b, t->ki ? .007f : .004f, 1, t->ki ? .35f : .85f, t->ki ? .2f : .5f, 1};
         draw_prims(&p, 1, &f);
     }
     if (gpu) { gl_parts(); return; }
@@ -2661,7 +2764,7 @@ static void draw_weapon(void) {
     if (GUN[g].mag >= 0) draw_mesh(GUN[g].mag, &mm, &f, WHITE3, WHITE3);
     if (GUN[g].move >= 0) draw_mesh(GUN[g].move, &mo, &f, WHITE3, WHITE3);
     if (g == W_SNIPER && mv.x < 0) { mr = xf_shift(mr, v3(.04f + mv.x, .035f, .05f)); }                // rechte Hand am Verschluss
-    const float *tc = lan() ? PCOL[me] : ROB[cfg_rob].col;
+    const float *tc = lan() ? pcol(me) : ROB[cfg_rob].col;
     static const V3 EL[2] = {{-.36f, .13f, -.26f}, {-.42f, -.18f, -.19f}}, WR[2] = {{-.078f, .028f, -.108f}, {-.078f, -.025f, -.062f}};
     for (int i = 0; i < 2; i++) {                                   // Hände und Unterarme der eigenen Figur
         const Xf *hx = i ? &ml : &mr; Xf a = xf_limb(EL[i], WR[i], .132f, v3(.3f, 0, -1), i ? -1 : 1); a.x = vmul(a.x, 1.1f); a.y = vmul(a.y, 1.1f); a = xf_mul(hx, &a);
@@ -2762,9 +2865,9 @@ static void render_game(void) {
     cx0 = P.x; cy0 = P.y; cz0 = P.alive ? P.z + EYE - fabsf(sinf(P.walk)) * .014f * fminf(1, hypotf(P.vx, P.vy)) : .62f - .45f * clampf((2.5f - P.dead_t) * 2.5f, 0, 1);
     flashl = P.flash > 0 ? 1.1f : 0;
     render_world();
-    if (OUTSIDE && !gpu) { if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
+    if (OUTSIDE && !gpu) { EACH_BOT if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
     draw_items();
-    if (E.alive && visible(E.x, E.y, .42f)) draw_enemy();
+    EACH_BOT if (E.alive && visible(E.x, E.y, .42f)) draw_enemy();
     draw_players(); draw_bombs();
     if (P.alive && started && !zoom) draw_weapon();
     flush_meshes(); draw_fx(); draw_glows();
@@ -2779,7 +2882,7 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
     cairo_set_source_rgba(c, r, g, b, a); cairo_move_to(c, x, y); cairo_show_text(c, t);
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
-enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_BOT, M_START, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU };
+enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_BOT, M_START, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU, R_MAX, R_MODE, R_GRP, R_BGRP, M_HOSTP, M_HOST, M_HEND };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
 static Hit hits[16]; static int nhits, sel = M_PLAY, drag, edit;
 static gint64 menu_lock;
@@ -2805,7 +2908,8 @@ static void cfg_save(void) {
     g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps); g_key_file_set_boolean(k, "Grafik", "gpu", cfg_gpu);
     g_key_file_set_integer(k, "Spiel", "schwierigkeit", client ? home_diff : diff);
     g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "gegner", cfg_foe); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
-    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_boolean(k, "LAN", "ki", cfg_bot);
+    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_integer(k, "LAN", "teilnehmer", cfg_max); g_key_file_set_integer(k, "LAN", "bots", cfg_bots);
+    g_key_file_set_boolean(k, "LAN", "gruppen", cfg_mode); g_key_file_set_integer(k, "LAN", "gruppe", cfg_team); g_key_file_set_integer(k, "LAN", "botgruppe", cfg_bteam);
     char *d = g_path_get_dirname(cfg_path); g_mkdir_with_parents(d, 0755); g_free(d);
     if (!g_key_file_save_to_file(k, cfg_path, &e)) { g_printerr("Einstellungen nicht gespeichert: %s\n", e->message); g_error_free(e); }
     g_key_file_free(k);
@@ -2827,7 +2931,8 @@ static void cfg_load(void) {
         cfg_res = cfg_int(k, "Grafik", "aufloesung", cfg_res, 0, NRES - 1); cfg_tex = cfg_int(k, "Grafik", "texturqualitaet", cfg_tex, 0, 3);
         cfg_fov = cfg_int(k, "Grafik", "sichtfeld", cfg_fov, 70, 110); cfg_bri = cfg_int(k, "Grafik", "helligkeit", cfg_bri, 50, 150); cfg_aa = cfg_int(k, "Grafik", "kantenglaettung", cfg_aa, 0, 2);
         fullscreen = cfg_bool(k, "Grafik", "vollbild", FALSE); cfg_fps = cfg_bool(k, "Grafik", "bildrate", FALSE); cfg_gpu = cfg_bool(k, "Grafik", "gpu", TRUE);
-        cfg_bot = cfg_bool(k, "LAN", "ki", TRUE);
+        cfg_max = cfg_int(k, "LAN", "teilnehmer", cfg_max, 2, MAXP); cfg_bots = cfg_int(k, "LAN", "bots", cfg_bool(k, "LAN", "ki", TRUE), 0, cfg_max - 1);      // „ki“ stammt aus älteren Versionen
+        cfg_mode = cfg_bool(k, "LAN", "gruppen", FALSE); cfg_team = cfg_int(k, "LAN", "gruppe", 0, 0, 2); cfg_bteam = cfg_int(k, "LAN", "botgruppe", 0, 0, 2);
         char *t = g_key_file_get_string(k, "LAN", "name", NULL), z[NAMELEN] = "";
         if (t) { g_strlcpy(z, t, NAMELEN); clean_name(cfg_name, z); g_free(t); }
         if ((t = g_key_file_get_string(k, "LAN", "ip", NULL))) { g_strlcpy(cfg_ip, t, NAMELEN); g_free(t); }
@@ -2851,7 +2956,11 @@ static void change(int id, int dir) {
     if (v) { set_slider(id, *v + dir * st); return; }
     switch (id) {
     case M_DIFF: if (!client) diff = (diff + dir + 3) % 3; break;
-    case R_BOT: cfg_bot = !cfg_bot; break;
+    case R_MAX: cfg_max = CLAMP(cfg_max + dir, 2, MAXP); cfg_bots = MIN(cfg_bots, cfg_max - 1); break;
+    case R_BOT: cfg_bots = CLAMP(cfg_bots + dir, 0, cfg_max - 1); break;
+    case R_MODE: cfg_mode = !cfg_mode; break;
+    case R_GRP: cfg_team = (cfg_team + dir + 3) % 3; if (client) net_send_team(); else want[0] = cfg_team; break;
+    case R_BGRP: cfg_bteam = (cfg_bteam + dir + 3) % 3; break;
     case R_ROB: case M_START: set_robot(cfg_rob + dir); break;      // auf „Los geht's“ blättern die Pfeile durch die eigenen Figuren
     case R_FOE: cfg_foe = (cfg_foe + dir + NROB + 1) % (NROB + 1); if (cfg_foe < NROB && !client) { foe = cfg_foe; send_names(); } play(S_CLICK, .6f, .6f); break;
     case R_MUTE: set_mute(!muted); play(S_PICK, .7f, .7f); break;
@@ -2875,7 +2984,11 @@ static void row_value(int id, char *b, int n) {
     case M_DIFF: g_strlcpy(b, DN[diff], n); break;
     case R_ROB: g_strlcpy(b, ROB[cfg_rob].name, n); break;
     case R_FOE: g_strlcpy(b, cfg_foe == NROB ? "Zufall" : ROB[cfg_foe].name, n); break;
-    case R_BOT: g_strlcpy(b, cfg_bot ? "An" : "Aus", n); break;
+    case R_MAX: g_snprintf(b, n, "%d", cfg_max); break;
+    case R_BOT: g_snprintf(b, n, "%d", cfg_bots); break;
+    case R_MODE: g_strlcpy(b, cfg_mode ? "Rot gegen Blau" : "Jeder gegen jeden", n); break;
+    case R_GRP: g_strlcpy(b, TN2[cfg_team], n); break;
+    case R_BGRP: g_strlcpy(b, cfg_bteam ? TN2[cfg_bteam] : "Ausgeglichen", n); break;
     case R_MUTE: g_strlcpy(b, muted ? "Aus" : "An", n); break;
     case R_VOL: g_snprintf(b, n, "%d %%", cfg_vol); break;
     case R_RES: g_snprintf(b, n, "%d × %d", RES[cfg_res][0], RES[cfg_res][1]); break;
@@ -2889,7 +3002,7 @@ static void row_value(int id, char *b, int n) {
     case R_FPS: g_strlcpy(b, cfg_fps ? "An" : "Aus", n); break;
     }
 }
-static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || (id >= M_LAN && id < M_SRV + 4); }
+static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HOST || id == M_HEND || (id >= M_LAN && id < M_SRV + 4); }
 static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : NULL; }
 static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, float w, float h, float u) {
     gboolean s = sel == id, btn = is_btn(id);
@@ -2985,28 +3098,51 @@ static void draw_menu(cairo_t *c, int w, int h) {
         else g_snprintf(l, sizeof l, "Dein Server läuft:  %s:%d  ·  %d Mitspieler", my_addr[0] ? my_addr : "kein Netzwerk", my_port, nclients());
         text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
         y = 136 * u;
-        menu_row(c, R_NAME, "Dein Name", cx, y, 580 * u, 40 * u, u); y += 45 * u;
-        if (!client) { menu_row(c, R_BOT, "KI-Gegner spielt im LAN mit", cx, y, 580 * u, 40 * u, u); y += 45 * u; menu_row(c, R_ROB, "Deine Figur", cx, y, 580 * u, 40 * u, u); y += 45 * u; }
+        #define ROW(id, t) do { menu_row(c, id, t, cx, y, 580 * u, 38 * u, u); y += 42 * u; } while (0)
+        ROW(R_NAME, "Dein Name");
+        if (!client) ROW(R_ROB, "Deine Figur");
+        ROW(R_GRP, "Deine Gruppe");
+        if (!client) ROW(M_HOSTP, hosting ? "Eigenes Spiel: Spieler, Bots, Gruppen (läuft)" : "Eigenes Spiel: Spieler, Bots, Gruppen …");
+        else text(c, cx, y + 14 * u, 14 * u, .5, teams ? "Rot gegen Blau. Ein Wechsel gilt ab dem nächsten Einstieg." : "Hier spielt jeder gegen jeden.", .6, .68, .75, 1);
+        if (client) y += 24 * u;
         y += 8 * u; text(c, cx - 290 * u, y + 16 * u, 15 * u, 0, "BEI ANDEREN MITSPIELEN", .55, .7, .8, 1); y += 26 * u;
-        if (!client) { menu_row(c, R_IP, "IP-Adresse", cx, y, 580 * u, 40 * u, u); y += 45 * u; }
-        menu_row(c, M_CONN, client ? "Trennen" : up.fd >= 0 ? "Abbrechen" : "Verbinden", cx, y, 580 * u, 40 * u, u); y += 45 * u;
+        if (!client) ROW(R_IP, "IP-Adresse");
+        ROW(M_CONN, client ? "Trennen" : up.fd >= 0 ? "Abbrechen" : "Verbinden");
         text(c, cx, y + 14 * u, 14 * u, .5, net_msg, 1, .6, .35, 1); y += 24 * u;
         if (!client) {
             int n = 0;
             text(c, cx - 290 * u, y + 16 * u, 15 * u, 0, "GEFUNDENE SPIELE", .55, .7, .8, 1); y += 26 * u;
             for (int i = 0; i < 4; i++) if (found[i].seen) {
-                char ip[32]; inet_ntop(AF_INET, &found[i].ip, ip, sizeof ip);
-                g_snprintf(l, sizeof l, "%s   ·   %s:%d   ·   %d/%d", found[i].name, ip, found[i].port, found[i].players, MAXP);
+                char ip[32]; inet_ntop(AF_INET, &found[i].ip, ip, sizeof ip); const Found *f = &found[i];
+                char pl_[24]; if (f->players < f->max) g_snprintf(pl_, sizeof pl_, "%d/%d Plätze", f->players, f->max); else g_strlcpy(pl_, "voll", sizeof pl_);
+                g_snprintf(l, sizeof l, "%s · %s · %s · %d Bot%s%s", f->name, ip, pl_, f->bots, f->bots == 1 ? "" : "s", f->teams ? " · Gruppen" : "");
                 menu_row(c, M_SRV + i, l, cx, y, 580 * u, 36 * u, u); y += 40 * u; n++;
             }
             if (!n) text(c, cx, y + 22 * u, 15 * u, .5, "Suche im Netzwerk …", .6, .68, .75, 1);
         }
         menu_row(c, M_BACK, "Zurück", cx, 640 * u, 580 * u, 40 * u, u);
+    } else if (page == 4) {                                         // eigenes LAN-Spiel einrichten
+        char l[160]; int hum = seats(), on = lan() && started;
+        cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 660 * u); cairo_fill(c);
+        text(c, cx, 82 * u, 38 * u, .5, "EIGENES LAN-SPIEL", .4, .95, 1, 1);
+        g_snprintf(l, sizeof l, hum == 1 ? "%d Bot%s und du – kein Platz für Mitspieler" : "%d Bot%s, du und bis zu %d Mitspieler", cfg_bots, cfg_bots == 1 ? "" : "s", hum - 1); text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
+        y = 136 * u;
+        ROW(R_MAX, "Teilnehmer insgesamt"); ROW(R_BOT, "davon Bots"); ROW(R_MODE, "Spielart");
+        if (cfg_mode) { ROW(R_GRP, "Deine Gruppe"); ROW(R_BGRP, "Gruppe der Bots"); }
+        ROW(M_DIFF, "Stärke der Bots"); ROW(R_MAP, "Karte"); ROW(R_ROB, "Deine Figur");
+        #undef ROW
+        y += 16 * u; text(c, cx, y, 12.5f * u, .5, cfg_mode ? "Gruppen haben eine gemeinsame Punktzahl und können sich nicht gegenseitig verletzen." : "Jeder spielt für sich, auch die Bots kämpfen gegeneinander.", .6, .68, .75, 1);
+        if (on) { g_snprintf(l, sizeof l, "%d Mitspieler verbunden. Die Zahl der Bots ändert sich sofort, Spielart und Karte mit der neuen Runde.", nclients()); text(c, cx, y + 20 * u, 12 * u, .5, l, .6, .68, .75, 1); }
+        y = 548 * u;
+        menu_row(c, M_HOST, on ? "Neue Runde mit diesen Einstellungen" : "Spiel starten", cx, y, 580 * u, 42 * u, u);
+        if (on) menu_row(c, M_HEND, "LAN-Spiel beenden", cx, 594 * u, 580 * u, 38 * u, u);
+        menu_row(c, M_BACK, "Zurück", cx, 640 * u, 580 * u, 40 * u, u);
     } else {
         cairo_set_source_rgba(c, 0, .02, .05, .62); cairo_paint(c);
-        gboolean lose = over && winner != me;
+        gboolean lose = over && !won(me);
         text(c, cx, 150 * u, 72 * u, .5, !started ? "JOHNNYS SHOOTER" : over ? (lose ? "NIEDERLAGE" : "SIEG!") : lan() ? "MENÜ" : "PAUSE", lose ? 1 : .4, lose ? .3 : .95, lose ? .25 : 1, 1);
-        if (over) { g_snprintf(b, sizeof b, "%d : %d", P.frags, E.frags); text(c, cx, 200 * u, 34 * u, .5, b, 1, 1, 1, 1); }
+        if (over && lan()) text(c, cx, 200 * u, 24 * u, .5, winner > WTEAM && winner < KI ? winner == WTEAM + 1 ? "Gruppe Rot gewinnt" : "Gruppe Blau gewinnt" : who_name(winner), 1, 1, 1, 1);
+        else if (over) { g_snprintf(b, sizeof b, "%d : %d", P.frags, E.frags); text(c, cx, 200 * u, 34 * u, .5, b, 1, 1, 1, 1); }
         else text(c, cx, 195 * u, 19 * u, .5, lan() ? "Das LAN-Spiel läuft weiter!" : "Du gegen einen Kampfroboter – oder Freunde im LAN", .75, .85, .95, 1);
         y = 228 * u;
         menu_row(c, M_PLAY, over ? "Neue Runde" : started ? "Weiterspielen" : "Spielen", cx, y, 420 * u, 46 * u, u);
@@ -3091,16 +3227,16 @@ static gboolean edit_key(GdkEventKey *e) {                          // Texteinga
     return TRUE;
 }
 static void name_tag(cairo_t *c, int i, int w, int h, float u) {
-    Player *q = &pl[i]; float x = q->x - cx0, y = q->y - cy0, d = x * cfx + y * cfy;
+    Ent q_ = ent(i), *q = &q_; const float *k = pcol(i); float x = q->x - cx0, y = q->y - cy0, d = x * cfx + y * cfy;
     if (d < .3f || !clear_line(cx0, cy0, q->x, q->y)) return;
     float sx = (W * .5f + (x * crx + y * cry) / d * SC) * w / W, sy = (HOR - (q->z + .98f - cz0) / d * SC) * h / H;
-    text(c, sx, sy, clampf(34 / d, 11, 22) * u, .5, who_name(i), .5 + PCOL[i][0] / 2, .5 + PCOL[i][1] / 2, .5 + PCOL[i][2] / 2, .95);
+    text(c, sx, sy, clampf(34 / d, 11, 22) * u, .5, who_name(i), .5 + k[0] / 2, .5 + k[1] / 2, .5 + k[2] / 2, .95);
 }
 static void draw_hud(cairo_t *c, int w, int h) {
     float u = h / 720.f; char b[96];
     cairo_select_font_face(c, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
     if (started && (captured || page != 3)) {
-        for (int i = 0; i < MAXP; i++) if (i != me && pl[i].active && pl[i].alive) name_tag(c, i, w, h, u);
+        EACH_ID(i) if (i != me && ent(i).alive && (lan() || !is_ki(i))) name_tag(c, i, w, h, u);
         if (P.hurt > 0) {
             cairo_pattern_t *g = cairo_pattern_create_radial(w / 2., h / 2., h * .35, w / 2., h / 2., w * .62);
             cairo_pattern_add_color_stop_rgba(g, 0, .8, 0, 0, 0); cairo_pattern_add_color_stop_rgba(g, 1, .8, 0, 0, P.hurt * .7);
@@ -3170,23 +3306,28 @@ static void draw_hud(cairo_t *c, int w, int h) {
         } else if (cb) text(c, w / 2., h * .7, 19 * u, .5, cb == 1 ? "E halten – Bombe legen" : "E halten – Bombe entschärfen", 1, .85, .4, 1);
         /* Punktestand */
         if (lan()) {                                                // Rangliste
-            int o[MAXP + 1], n = 0; float ty = 34 * u;
-            for (int i = 0; i < MAXP; i++) if (pl[i].active) o[n++] = i;
-            if (bot_on() && (!client || E.alive || E.frags)) o[n++] = KI;
-            #define FR(i) ((i) == KI ? E.frags : pl[i].frags)
-            for (int i = 1; i < n; i++) for (int j = i; j > 0 && FR(o[j]) > FR(o[j - 1]); j--) { int t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
+            int o[MAXP + MAXBOT], n = 0; float ty = 34 * u;
+            EACH_ID(i) if (ent(i).active) o[n++] = i;
+            #define FR(i) (is_ki(i) ? bots[(i) - KI].frags : pl[i].frags)
+            #define KEY(i) (FR(i) - 1000 * grp(i))                  // Gruppen untereinander, darin nach Punkten
+            for (int i = 1; i < n; i++) for (int j = i; j > 0 && KEY(o[j]) > KEY(o[j - 1]); j--) { int t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
             cairo_set_source_rgba(c, 0, .04, .08, .5); cairo_rectangle(c, 14 * u, ty - 6 * u, 230 * u, (n * 22 + 10) * u); cairo_fill(c);
             for (int i = 0; i < n; i++) {
-                static const float kc[3] = {.85f, .36f, .1f}; const float *k2 = o[i] == KI ? kc : PCOL[o[i]];
+                const float *k2 = pcol(o[i]);
                 float ly = ty + (i * 22 + 13) * u;
                 cairo_set_source_rgb(c, k2[0], k2[1], k2[2]); cairo_rectangle(c, 22 * u, ly - 10 * u, 10 * u, 10 * u); cairo_fill(c);
                 float v = o[i] == me ? 1 : .8f; text(c, 40 * u, ly, 15 * u, 0, who_name(o[i]), v, v, o[i] == me ? .5 : .85, 1);
                 g_snprintf(b, sizeof b, "%d", FR(o[i])); text(c, 234 * u, ly, 15 * u, 1, b, 1, 1, 1, 1);
             }
             #undef FR
+            #undef KEY
+            if (teams) {
+                g_snprintf(b, sizeof b, "ROT  %d", tscore[1]); text(c, w / 2. - 16 * u, 40 * u, 28 * u, 1, b, 1, .4, .35, 1); text(c, w / 2., 40 * u, 28 * u, .5, ":", 1, 1, 1, 1);
+                g_snprintf(b, sizeof b, "%d  BLAU", tscore[2]); text(c, w / 2. + 16 * u, 40 * u, 28 * u, 0, b, .45, .65, 1, 1);
+            }
         } else { g_snprintf(b, sizeof b, "DU  %d : %d  KI", P.frags, E.frags); text(c, w / 2., 40 * u, 28 * u, .5, b, 1, 1, 1, 1); }
         if (feed_t > 0) for (int i = 0; i < 4; i++) text(c, w / 2., (86 + i * 19) * u, 14 * u, .5, feed[i], .9, .9, .9, fminf(1, feed_t) * (1 - i * .22f));
-        g_snprintf(b, sizeof b, "Zuerst %d Punkte  ·  %s", WIN_FRAGS, DN[diff]); text(c, w / 2., 60 * u, 13 * u, .5, b, .7, .8, .9, 1);
+        g_snprintf(b, sizeof b, "Zuerst %d Punkte  ·  %s", win_at(), DN[diff]); text(c, w / 2., 60 * u, 13 * u, .5, b, .7, .8, .9, 1);
         /* Minikarte: Gegner nur sichtbar, wenn gesehen oder gerade gefeuert */
         float s = 7 * u, ox = w - MW * s - 20 * u, oy = 20 * u;
         cairo_set_source_rgba(c, 0, .04, .08, .55); cairo_rectangle(c, ox, oy, MW * s, MH * s); cairo_fill(c);
@@ -3199,15 +3340,13 @@ static void draw_hud(cairo_t *c, int w, int h) {
         if (bomb.state == B_LYING || (bomb.state == B_PLANTED && bomb.beep > .1f)) {
             cairo_rectangle(c, ox + bomb.x * s - 3.5f * u, oy + bomb.y * s - 3.5f * u, 7 * u, 7 * u); cairo_set_source_rgb(c, 1, .25, .1); cairo_fill_preserve(c); cairo_set_line_width(c, u); cairo_set_source_rgb(c, 1, 1, 1); cairo_stroke(c);
         }
-        float ang = fabsf(wrap(atan2f(E.y - P.y, E.x - P.x) - P.yaw));
-        if (E.alive && (E.revealed > 0 || (ang < .8f && clear_line(P.x, P.y, E.x, E.y)))) {
-            cairo_set_source_rgb(c, 1, .2, .15); cairo_arc(c, ox + E.x * s, oy + E.y * s, 4 * u, 0, 2 * PI); cairo_fill(c);
-            text(c, ox + MW * s, oy + MH * s + 18 * u, 13 * u, 1, STN[E.state], 1, .5, .4, 1);
-        }
-        for (int i = 0; i < MAXP; i++) if (i != me && pl[i].active && pl[i].alive) {
-            Player *q = &pl[i]; float a = fabsf(wrap(atan2f(q->y - P.y, q->x - P.x) - P.yaw));
-            if (q->revealed <= 0 && !(a < .8f && clear_line(P.x, P.y, q->x, q->y))) continue;
-            cairo_set_source_rgb(c, PCOL[i][0], PCOL[i][1], PCOL[i][2]); cairo_arc(c, ox + q->x * s, oy + q->y * s, 4 * u, 0, 2 * PI); cairo_fill(c);
+        EACH_ID(i) {                                                // die eigene Gruppe ist immer zu sehen
+            Ent q = ent(i); if (i == me || !q.alive) continue;
+            float a = fabsf(wrap(atan2f(q.y - P.y, q.x - P.x) - P.yaw)), rev = is_ki(i) ? bots[i - KI].revealed : pl[i].revealed;
+            if (rev <= 0 && !friends(i, me) && !(a < .8f && clear_line(P.x, P.y, q.x, q.y))) continue;
+            static const float red[3] = {1, .2f, .15f}; const float *k = lan() ? pcol(i) : red;
+            cairo_set_source_rgb(c, k[0], k[1], k[2]); cairo_arc(c, ox + q.x * s, oy + q.y * s, 4 * u, 0, 2 * PI); cairo_fill(c);
+            if (!lan()) text(c, ox + MW * s, oy + MH * s + 18 * u, 13 * u, 1, STN[E.state], 1, .5, .4, 1);
         }
         cairo_save(c); cairo_translate(c, ox + P.x * s, oy + P.y * s); cairo_rotate(c, P.yaw);
         cairo_move_to(c, 6 * u, 0); cairo_line_to(c, -4 * u, 4 * u); cairo_line_to(c, -4 * u, -4 * u); cairo_close_path(c);
@@ -3217,9 +3356,9 @@ static void draw_hud(cairo_t *c, int w, int h) {
     }
     if (cfg_fps) { g_snprintf(b, sizeof b, "%.0f FPS  ·  %d × %d", fps, OW, OH); text(c, 14 * u, 24 * u, 14 * u, 0, b, .6, 1, .6, 1); }
     if (over && lan() && started && (captured || page != 3)) {
-        gboolean won = winner == me;
-        if (won) g_strlcpy(b, "DU GEWINNST!", sizeof b); else g_snprintf(b, sizeof b, "%s GEWINNT", who_name(winner));
-        text(c, w / 2., h * .4, 56 * u, .5, b, won ? .4 : 1, won ? 1 : .4, won ? .7 : .3, 1);
+        gboolean gw = winner > WTEAM && winner < KI, w1 = won(me);
+        if (gw) g_strlcpy(b, winner == WTEAM + 1 ? "ROT GEWINNT" : "BLAU GEWINNT", sizeof b); else if (w1) g_strlcpy(b, "DU GEWINNST!", sizeof b); else g_snprintf(b, sizeof b, "%s GEWINNT", who_name(winner));
+        text(c, w / 2., h * .4, 56 * u, .5, b, w1 ? .4 : 1, w1 ? 1 : .4, w1 ? .7 : .3, 1);
         g_snprintf(b, sizeof b, "Nächste Runde in %d …", (int)ceilf(fmaxf(0, over_t))); text(c, w / 2., h * .47, 20 * u, .5, b, 1, .85, .4, 1);
     }
     if (!captured) draw_menu(c, w, h);
@@ -3254,17 +3393,24 @@ static void menu_action(int id) {
         set_capture(TRUE); break;
     case M_START:
         cfg_save();
-        if (win && !client && loading != 3 && (new_map() || cfg_map == NMAP) && (!started || over || new_map())) { loading = 1; return; }
+        if (win && !client && loading != 3 && (new_map() || cfg_map == NMAP) && (!started || over || new_map() || restart)) { loading = 1; return; }
         if (!client) {
-            if (!started && lan() && !over) { started = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
+            if (restart) { restart = FALSE; started = TRUE; new_game(); }
+            else if (!started && lan() && !over) { started = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
             else if (!started || (over && !lan()) || (!over && new_map())) { started = TRUE; new_game(); }
         }
         set_capture(TRUE); break;
     case M_LAN: page = 2; sel = client ? M_CONN : R_IP; break;
+    case M_HOSTP: page = 4; sel = M_HOST; break;
+    case M_HOST: if (client) break; if (up.fd >= 0) leave_server(NULL); hosting = restart = TRUE; menu_action(M_START); break;
+    case M_HEND:
+        for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0) drop_client(&conns[i]);
+        hosting = started = FALSE; new_game(); sel = M_HOST; break;
     case M_CONN: if (client || up.fd >= 0) leave_server("Verbindung getrennt"); else net_connect_text(); break;
     case M_SRV: case M_SRV + 1: case M_SRV + 2: case M_SRV + 3: if (found[id - M_SRV].seen) net_connect(found[id - M_SRV].ip, found[id - M_SRV].port); break;
     case M_SET: page = 1; sel = R_MUTE; break;
-    case M_BACK: sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
+    case M_BACK: if (page == 4) { page = 2; sel = M_HOSTP; cfg_save(); break; }
+        sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
     case M_RESET: cfg_reset(); cfg_save(); break;
     case M_QUIT: if (win) gtk_widget_destroy(win); break;
     }
@@ -3382,20 +3528,30 @@ static gboolean on_blur(GtkWidget *w, GdkEvent *e, gpointer d) { (void)w; (void)
 static void shot(const char *dir, const char *n, int w, int h);
 static void run_net(float sec) { for (gint64 e = g_get_monotonic_time() + sec * 1e6; g_get_monotonic_time() < e;) { step(); g_usleep(8000); } }
 #define UNTIL(c, sec) do { gint64 e_ = g_get_monotonic_time() + (sec) * 1e6; while (!(c) && g_get_monotonic_time() < e_) { step(); g_usleep(8000); } } while (0)
-static int nettest(const char *dir, int mode) {                       // 0 = Verbindung und Schüsse, 1 = Granate und Bombe, 2 = Serverausfall
-    int bad = 0; pid_t kid; fflush(stdout);
+static int nettest(const char *dir, int mode) {                       // 0 = Verbindung und Schüsse, 1 = Granate und Bombe, 2 = Serverausfall, 3 = Bots und Gruppen
+    int bad = 0; pid_t kid, zeuge = 0; fflush(stdout);
     #define NCHECK(c, ...) do { gboolean o_ = (c); printf("%s  LAN: ", o_ ? "OK    " : "FEHLER"); printf(__VA_ARGS__); puts(""); bad += !o_; } while (0)
-    port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; cfg_bot = FALSE;
+    port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; cfg_bots = 0;
     if (mode == 2) goto absturz;
+    if (mode == 3) goto gruppen;
     if (!(kid = fork())) {                                          // Gastgeber steht still in der Mitte
         g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
         while (g_get_monotonic_time() < end) {
             if (P.alive) { P.x = 11.5f; P.y = 8.5f; P.vx = P.vy = 0; } else died = 1;
+            if (mode == 1 && bomb.state == B_PLANTED && bomb.who == NOONE) bomb.t = fminf(bomb.t, 1.5f);      // Leger ist weg: nicht die volle Zeit abwarten
             step(); g_usleep(8000);
             for (int i = 1; i < MAXP; i++) if (pl[i].active && g_str_has_prefix(pname[i], "Gast")) joined = 1;
             if (!nclients() && joined && (died || mode == 1)) { run_net(.5f); _exit(humans() == 1 ? 0 : 3); }
         }
         _exit(4);
+    }
+    if (mode == 1 && !(zeuge = fork())) {                           // zweiter Gast bleibt da, wenn der Bombenleger geht
+        g_strlcpy(cfg_name, "Zeuge", NAMELEN); net_init(); page = 2; char ipt[32]; const Found *f = NULL;
+        for (int i = 0; i < 300 && !f; i++) { net_search(); for (int k = 0; k < 4; k++) if (found[k].seen && !strcmp(found[k].name, "Gastgeber")) f = &found[k]; run_net(.01f); }
+        if (!f) _exit(5);
+        inet_ntop(AF_INET, &f->ip, ipt, sizeof ipt); g_snprintf(cfg_ip, NAMELEN, "%s:%d", ipt, f->port); menu_action(M_CONN); UNTIL(client && P.alive, 5); if (!client) _exit(6);
+        UNTIL(bomb.state == B_PLANTED || !client, 25); if (bomb.state != B_PLANTED) _exit(7);
+        UNTIL(bomb.state != B_PLANTED || !client, 12); run_net(1); _exit(!client ? 8 : bomb.state == B_NONE ? 0 : 9);
     }
     g_strlcpy(cfg_name, "Gast\u00fc", NAMELEN); cfg_rob = RO_ELFI; net_init(); page = 2;
     NCHECK(my_port > 0 && lfd >= 0, "Instanz ist sofort Server (Port %d)", my_port);
@@ -3403,7 +3559,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     #define FIND() do { net_search(); f = NULL; for (int i = 0; i < 4; i++) if (found[i].seen && !strcmp(found[i].name, "Gastgeber")) f = &found[i]; } while (0)
     for (int i = 0; i < 300 && !f; i++) { FIND(); run_net(.01f); }
     NCHECK(f != NULL, "Suche findet den Gastgeber");
-    if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
+    if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); if (zeuge) { kill(zeuge, SIGTERM); waitpid(zeuge, NULL, 0); } return bad; }
     if (!mode) shot(dir, "lan", 1280, 720);
     guint32 ip = f->ip; int port = f->port;
     for (int k = 0; k < 60 && !mode; k++) {                                  // Müll darf den Server nicht stören
@@ -3417,7 +3573,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     char ipt[32]; inet_ntop(AF_INET, &ip, ipt, sizeof ipt); g_snprintf(cfg_ip, NAMELEN, "%s:%d", ipt, port);
     menu_action(M_CONN); UNTIL(client && P.alive && pl[0].alive, 5);
     NCHECK(client && me > 0 && P.alive, "Verbinden per IP nach 60 kaputten Verbindungen (Platz %d, %s)", me, who_name(0));
-    if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
+    if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); if (zeuge) { kill(zeuge, SIGTERM); waitpid(zeuge, NULL, 0); } return bad; }
     NCHECK(captured && !strcmp(who_name(me), "Gast\u00fc"), "Name mit Umlaut übertragen: %s", who_name(me));
     UNTIL(prob[me] == RO_ELFI, 2); NCHECK(prob[0] == RO_JOHNNY && prob[me] == RO_ELFI, "Beide sehen den gewählte Figur des anderen (%s, %s)", ROB[prob[0]].name, ROB[prob[me]].name);
     int f0; gint64 t0;
@@ -3446,10 +3602,46 @@ bomben:
     UNTIL(bomb.state == B_PLANTED, 5); keys[K_USE] = FALSE; NCHECK(bomb.state == B_PLANTED && bomb.who == me && bomb.t > 30, "Gast legt die Bombe (%.0f s Zeit)", bomb.t);
 ende:
     menu_action(M_CONN); NCHECK(!client && me == 0 && !started && up.fd < 0 && !strcmp(who_name(0), "Gast\u00fc"), "Trennen führt zurück zum eigenen Server");
-    int st = -1; for (int i = 0; i < 300 && waitpid(kid, &st, WNOHANG) == 0; i++) run_net(.02f);
+    int st = -1;
+    if (zeuge) { for (int i = 0; i < 700 && waitpid(zeuge, &st, WNOHANG) == 0; i++) run_net(.02f); NCHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "Bombe explodiert, nachdem ihr Leger gegangen ist: anderer Gast bleibt verbunden (Status %d)", WEXITSTATUS(st)); st = -1; }
+    for (int i = 0; i < 300 && waitpid(kid, &st, WNOHANG) == 0; i++) run_net(.02f);
     NCHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "Gastgeber läuft nach dem Austritt normal weiter (Status %d)", WEXITSTATUS(st));
-    cfg_bot = TRUE;
+    cfg_bots = 1;
     return bad;
+gruppen:                                                            // Gastgeber (Rot) mit drei Bots und genau einem freien Platz
+    if (!(kid = fork())) {
+        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); net_init(); cfg_max = 5; cfg_bots = 3; cfg_mode = 1; cfg_team = 1; menu_action(M_HOST); int joined = 0; gint64 end = g_get_monotonic_time() + 60e6;
+        while (g_get_monotonic_time() < end) {
+            step(); g_usleep(8000);
+            for (int i = 1; i < MAXP; i++) if (pl[i].active) { joined = 1; if (want[i] && want[i] != team[i] && pl[i].alive) hurt_player(i, 999, NOONE, C_C4); }      // Wechsel gilt ab dem Wiedereinstieg
+            if (joined && !nclients()) { run_net(.5f); _exit(nbots == 3 && teams && humans() == 1 ? 0 : 3); }
+        }
+        _exit(4);
+    }
+    g_strlcpy(cfg_name, "Gast", NAMELEN); cfg_team = 2; net_init(); page = 2; f = NULL;
+    for (int i = 0; i < 300 && !f; i++) { FIND(); run_net(.01f); }
+    NCHECK(f && f->players == 1 && f->max == 2 && f->bots == 3 && f->teams, "Suche zeigt Plätze, Bots und Gruppen (%d/%d, %d Bots)", f ? f->players : 0, f ? f->max : 0, f ? f->bots : 0);
+    if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
+    shot(dir, "lan_suche", 1280, 720); page = 4; cfg_max = 6; cfg_bots = 3; cfg_mode = 1; shot(dir, "lan_eigenes", 1280, 720); page = 2;
+    g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
+    NCHECK(client && nbots == 3 && teams && grp(me) == 2 && grp(0) == 1, "Gast ist in seiner Gruppe, Gastgeber in der anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
+    if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
+    int rot = 0, blau = 0, st3 = -1; EACH_ID(i) { rot += grp(i) == 1; blau += grp(i) == 2; }
+    NCHECK(rot + blau == 5 && rot >= 2 && blau >= 2 && strcmp(who_name(KI), who_name(KI + 1)) && strcmp(who_name(KI + 1), who_name(KI + 2)), "Bots verteilen sich auf die Gruppen (Rot %d, Blau %d): %s, %s, %s", rot, blau, who_name(KI), who_name(KI + 1), who_name(KI + 2));
+    run_net(1); shot(dir, "lan_gruppen", 1280, 720);
+    int port3 = f->port; fflush(stdout);
+    if (!(zeuge = fork())) {                                        // der einzige Platz ist belegt
+        for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
+        close(up.fd); up.fd = -1; client = FALSE; me = 0; my_port = 0; net_msg[0] = 0; g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", port3); menu_action(M_CONN); UNTIL(client || strstr(net_msg, "voll"), 5); _exit(!client && strstr(net_msg, "voll") ? 0 : 1);
+    }
+    for (int i = 0; i < 400 && waitpid(zeuge, &st3, WNOHANG) == 0; i++) run_net(.02f);
+    NCHECK(WIFEXITED(st3) && WEXITSTATUS(st3) == 0 && client, "Ein weiterer Gast wird abgewiesen, weil alle Plätze belegt sind (Status %d)", WEXITSTATUS(st3));
+    change(R_GRP, -1); UNTIL(grp(me) == 1 && P.alive, 8); NCHECK(client && cfg_team == 1 && grp(me) == 1 && P.alive, "Gruppenwechsel gilt nach dem Wiedereinstieg (%s)", TN2[grp(me)]);
+    UNTIL(tscore[1] + tscore[2] > 0 || !client, 40); NCHECK(client && tscore[1] + tscore[2] > 0, "Gruppen sammeln gemeinsame Punkte (Rot %d, Blau %d)", tscore[1], tscore[2]);
+    menu_action(M_CONN); NCHECK(!client && !teams && !hosting, "Nach dem Trennen sind Gruppen wieder aus"); run_net(.1f); NCHECK(nbots == 1, "Allein gibt es wieder genau einen KI-Gegner");
+    st3 = -1; for (int i = 0; i < 300 && waitpid(kid, &st3, WNOHANG) == 0; i++) run_net(.02f);
+    NCHECK(WIFEXITED(st3) && WEXITSTATUS(st3) == 0, "Beim Gastgeber spielen die Bots weiter (Status %d)", WEXITSTATUS(st3));
+    cfg_bots = 1; cfg_mode = cfg_team = 0; cfg_max = MAXP; return bad;
 absturz:                                                            // Gast erlebt, dass der Server verschwindet
     net_init(); page = 2;
     if (!(kid = fork())) { close(lfd); close(dfd); my_port = 0; cfg_map = MAP_ISLAND; net_init(); menu_action(M_START); run_net(20); _exit(0); }
@@ -3457,7 +3649,7 @@ absturz:                                                            // Gast erle
     menu_action(M_CONN); UNTIL(client && P.alive, 5); gboolean was = client; NCHECK(was && cur_map == MAP_ISLAND && !blocked(P.x, P.y, .2f), "Gast übernimmt die Karte des Servers (%s)", MAPS[cur_map].name); kill(kid, SIGKILL); waitpid(kid, NULL, 0); UNTIL(!client, 5);
     NCHECK(was && !client && page == 2, "Serverabsturz erkannt: %s", net_msg);
     g_strlcpy(cfg_ip, "abc", NAMELEN); menu_action(M_CONN); NCHECK(up.fd < 0, "Ungültige Adresse: %s", net_msg);
-    cfg_bot = TRUE;
+    cfg_bots = 1;
     return bad;
 }
 
@@ -3475,6 +3667,33 @@ static void shot(const char *dir, const char *n, int w, int h) {
 }
 static void press(guint kv, gboolean dn) {
     GdkEventKey e = {.type = dn ? GDK_KEY_PRESS : GDK_KEY_RELEASE, .keyval = kv}; on_key(NULL, &e, NULL);
+}
+/* Viele Bots ohne Menschen: kämpfen, hängen nicht fest, verletzen die eigene Gruppe nicht */
+static int bottest(int m) {
+    int bad = 0, bombs = 0; hosting = started = TRUE; captured = TRUE; cfg_max = 8; cfg_bots = 7; cfg_map = m; cfg_foe = NROB; diff = 1; pl[0].active = FALSE;
+    for (int mode = 0; mode < 2; mode++) {
+        cfg_mode = mode; started = FALSE; pl[0].active = pl[0].alive = FALSE; new_game(); int r = team_size(1, -1), b = team_size(2, -1), kills = 0, own = 0, plant = 0, rounds = 0, fr[MAXBOT] = {0}, stuck = 0, bs = 0; float sx[MAXBOT] = {0}, sy[MAXBOT] = {0}, st[MAXBOT] = {0}; double worst = 0, sum = 0; gboolean al[MAXBOT] = {0}; const int N = 240 * 60;
+        NCHECK(nbots == 7 && (mode ? r + b == 7 && abs(r - b) == 1 : !teams), "%s, %s: 7 Bots (Rot %d, Blau %d)", MAPS[m].name, mode ? "Gruppen" : "jeder gegen jeden", r, b);
+        for (int k = 0; k < N; k++) {
+            gint64 a = g_get_monotonic_time();
+            gboolean o = over; update(1 / 60.f); double ms = (g_get_monotonic_time() - a) / 1e3; sum += ms; worst = MAX(worst, ms);
+            if (o && !over) rounds++;
+            plant += bomb.state == B_PLANTED && bs != B_PLANTED; bs = bomb.state; if (over) continue;
+            for (int i = 0; i < 7; i++) {
+                Enemy *q = &bots[i]; if (al[i] && !q->alive) kills++;
+                al[i] = q->alive; if (q->frags > fr[i]) own++; fr[i] = q->frags;
+                if (q->alive && friends(KI + i, q->target)) bad++;
+                if (hypotf(q->x - sx[i], q->y - sy[i]) > .3f || !q->alive || q->use || q->sees || q->state == ST_COVER || (q->state == ST_BOMB && q->mission == 4)) { sx[i] = q->x; sy[i] = q->y; st[i] = 0; } else if ((st[i] += 1 / 60.f) > 5) { printf("        %s hing 5 s fest (%s, bei %.1f/%.1f)\n", who_name(KI + i), STN[q->state], q->x, q->y); stuck++; st[i] = 0; }
+            }
+        }
+        bombs += plant; NCHECK(kills > 15 && own > 10 && !stuck, "4 Minuten: %d Ausfälle, %d Runden, %d Bomben gelegt, %d-mal festgehangen", kills, rounds, plant, stuck);
+        NCHECK(sum / N < 2, "Rechenzeit für 7 Bots: %.2f ms im Mittel, höchstens %.1f ms", sum / N, worst);
+    }
+    NCHECK(bombs > 0 || m, "Bots legen auch im Getümmel Bomben (%d)", bombs);
+    for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
+    up.fd = -1; menu_action(M_HEND); NCHECK(!hosting && !started && !teams && nbots == 1, "LAN-Spiel beenden: wieder ein einzelner KI-Gegner");
+    cfg_max = 4; cfg_bots = 2; menu_action(M_HOST); update(1 / 60.f); NCHECK(hosting && started && captured && teams && nbots == 2 && P.alive && grp(0), "Eigenes Spiel starten: 2 Bots und du (%s)", TN2[grp(0)]);
+    menu_action(M_HEND); set_capture(FALSE); cfg_max = MAXP; cfg_bots = 1; cfg_mode = 0; return bad;
 }
 static int selftest(const char *dir, const char *part) {            // part: basis, ki0–ki2, netz, tempo oder NULL = alles
     int bad = 0;
@@ -3657,6 +3876,8 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     if (PART("netz")) bad += nettest(dir, 0);
     if (part && !strcmp(part, "netzbombe")) bad += nettest(dir, 1);
     if (part && !strcmp(part, "ausfall")) bad += nettest(dir, 2);
+    if (part && !strcmp(part, "netzgruppen")) bad += nettest(dir, 3);
+    if (part && g_str_has_prefix(part, "bots") && part[4] >= '0' && part[4] < '0' + NMAP) bad += bottest(part[4] - '0');
     printf(bad ? "%d Fehler\n" : "Alles bestanden\n", bad);
     return bad != 0;
 }
@@ -3666,7 +3887,7 @@ int main(int argc, char **argv) {
         if (self) execv(self, argv);
     }
     nth = CLAMP((int)g_get_num_processors() * 2 / 3, 1, 16);
-    no_tex = argc > 3 && (g_str_has_prefix(argv[3], "ki") || !strcmp(argv[3], "ausfall") || !strcmp(argv[3], "netzbombe") || (g_str_has_prefix(argv[3], "karte") && g_ascii_isdigit(argv[3][5])));   // diese Tests zeichnen nichts
+    no_tex = argc > 3 && (g_str_has_prefix(argv[3], "ki") || !strcmp(argv[3], "ausfall") || !strcmp(argv[3], "netzbombe") || g_str_has_prefix(argv[3], "bots") || (g_str_has_prefix(argv[3], "karte") && g_ascii_isdigit(argv[3][5])));   // diese Tests zeichnen nichts
     if (argc > 1 && !strcmp(argv[1], "--selftest")) { make_world(); new_game(); return selftest(argc > 2 ? argv[2] : ".", argc > 3 ? argv[3] : NULL); }
     g_set_application_name("Johnnys Shooter");
     rs ^= (guint32)g_get_real_time(); if (!rs) rs = 1;

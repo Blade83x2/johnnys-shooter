@@ -129,9 +129,9 @@ static void gl_globals(void) {
     static const float LB[4] = {.8f, 1.2f, 4, 14}; GGlob q = {.cam = {cx0, cy0, cz0, HOR}, .axes = {cfx, cfy, crx, cry}, .view = {W, H, SC, fmodf(now_t, 3600)}, .misc = {flashl, LB[cfg_tex], cfg_tex == 0, cur_map}, .blast = {blast_x, blast_y, blast_t > 0 ? blast_t * blast_p : 0, OUTSIDE}, .sun = {env->sun.x, env->sun.y, env->sun.z, 0}, .site = {SITES[0][0], SITES[0][1], SITES[1][0], SITES[1][1]}};
     for (int k = 0; k < 3; k++) { q.sunc[k] = env->sc[k]; q.amb[k] = env->am[k]; q.fog[k] = env->fog[k]; if (MAPS[cur_map].house[k].x) { q.house[k][0] = MAPS[cur_map].house[k].x + 1.5f; q.house[k][1] = MAPS[cur_map].house[k].y + 1.5f; q.house[k][2] = 1; } }
     q.fog[3] = env->fd; for (int i = 0; i < NL && i < 16; i++) { q.lamp[i][0] = lights[i].x + .5f; q.lamp[i][1] = lights[i].y + .5f; q.lampc[i][0] = lights[i].r; q.lampc[i][1] = lights[i].g; q.lampc[i][2] = lights[i].b; }
-    if (OUTSIDE && gmix) for (int i = 0; i <= MAXP; i++) {
-        gboolean ki = i == MAXP; if (ki ? !E.alive : !pl[i].active || !pl[i].alive || !started) continue;
-        float x = ki ? E.x : pl[i].x, y = ki ? E.y : pl[i].y, z = ki ? 0 : pl[i].z, am; sun_at(x, y, &q.fig[i][2], &am); q.fig[i][0] = x - env->sun.x / env->sun.z * z; q.fig[i][1] = y - env->sun.y / env->sun.z * z;
+    int n = 0; if (OUTSIDE && gmix) EACH_ID(i) {
+        Ent e = ent(i); if (!e.alive || (!is_ki(i) && !started) || n >= 9) continue;
+        float am; sun_at(e.x, e.y, &q.fig[n][2], &am); q.fig[n][0] = e.x - env->sun.x / env->sun.z * e.z; q.fig[n++][1] = e.y - env->sun.y / env->sun.z * e.z;
     }
     glBindBuffer(GL_UNIFORM_BUFFER, g.ubo); glBufferData(GL_UNIFORM_BUFFER, sizeof q, &q, GL_STREAM_DRAW); glBindBufferBase(GL_UNIFORM_BUFFER, 0, g.ubo);
 }
