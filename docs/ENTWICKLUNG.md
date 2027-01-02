@@ -27,7 +27,7 @@ Jede Instanz lauscht nur auf `port_base` (Einstellung „Port“, normal 45454; 
 - Rahmen: `u16` Länge, `u8` Typ, Nutzdaten fester Größe.
 - Der Server entscheidet über Treffer, Leben, Gegenstände, KI und Punkte. Clients bewegen sich selbst; der Server prüft nur, ob die Position frei ist.
 - Alles Empfangene wird auf Länge, Bereich und NaN geprüft. `isfinite()` wirkt unter `-ffast-math` nicht, dafür gibt es `fin()`.
-- **Ändert sich eine Nachricht oder ihre Bedeutung, muss `PROTO` hochgezählt werden.** Aktuell ist es 9.
+- **Ändert sich eine Nachricht oder ihre Bedeutung, muss `PROTO` hochgezählt werden.** Aktuell ist es 11.
 
 ## Ton
 
@@ -48,6 +48,8 @@ Das Spiel enthält keinen AC-3-Encoder, das Kodieren übernimmt das ALSA-Modul a
 
 Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Änderungen müssen deshalb meist an zwei Stellen gemacht werden, in `main.c` und in `shaders.glsl`. Der Test `gpu` vergleicht beide Bilder. Die Lage des Drehtellers im Menü steht doppelt: `SEL_X` und `SEL_Y` in `main.c` und die Zahlen in `select_fs`.
 
+Einschusslöcher (`marks[]`) rechnet jeder Rechner selbst aus `EV_SHOT`: `bullet_mark()` schneidet den Schuss mit den Dreiecken der Modelle, `draw_marks()` zeichnet. Das Muster steht doppelt, in `mark_at()` und `mark_fs`. Ob ein Gegenstand zerbricht, entscheidet der Server in `break_items()` und meldet es mit `EV_BREAK`.
+
 ## Menü und Tasten
 
 `page` ist die Seite (0 Hauptmenü, 1 Einstellungen, 2 LAN, 3 Spiel einrichten, 4 Informationen), `tab` der Reiter. Was anklickbar ist, trägt sich beim Zeichnen in `hits[]` ein. Eine neue Einstellung braucht eine Kennung im `enum` sowie Einträge in `change()` oder `slider()`, `row_value()`, `cfg_save()`, `cfg_load()` und `cfg_reset()`.
@@ -67,6 +69,7 @@ Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Än
 | `ki0` bis `ki2` | KI je Stärke |
 | `karte1` bis `karte3` | Außenkarten: begehbar, Kollision, KI |
 | `bots0` bis `bots3` | sieben Bots je Karte mit und ohne Teams, Plätze |
+| `einschuss` | Löcher liegen auf sichtbaren Flächen und sehen auf beiden Zeichenwegen gleich aus, Gegenstände zerbrechen und kommen wieder |
 | `netz`, `netzbombe`, `netzgruppen`, `ausfall` | echte Verbindungen zwischen mehreren Prozessen |
 | `karten`, `tempo`, `gpu` | Aussehen und Bildzeit; laufen einzeln, damit die Messung stimmt |
 

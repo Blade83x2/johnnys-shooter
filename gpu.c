@@ -2,11 +2,11 @@
  * Spielobjekte kommen über dieselben Aufrufe wie beim CPU-Weg (draw_mesh, draw_prims, draw_fx, draw_glows). */
 __asm__(".section .rodata\nshaders:\n.incbin \"shaders.glsl\"\nshaders_end:\n.byte 0\n.previous\n");
 extern const char shaders_src[] __asm__("shaders");
-enum { G_HALL, G_MESH, G_PRIM, G_SCENE, G_SKY, G_GROUND, G_PART, G_GLOW, G_SELECT, G_FINAL, NPROG };
+enum { G_HALL, G_MESH, G_PRIM, G_SCENE, G_SKY, G_GROUND, G_PART, G_GLOW, G_SELECT, G_FINAL, G_MARK, NPROG };
 enum { T_TEX, T_LEAF, T_LABEL, T_DECAL, T_LIGHT, T_MIX, T_SHADE, T_SKY, NTEX };
 typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[NLAMP][4], lampc[NLAMP][4], map[4]; } GGlob;
 static struct {
-    GLuint prog[NPROG], tex[NTEX], ubo, vmesh, vscene, vhall, vprim, vspot, vnone, bmesh, imesh, binst, bhall, bprim, bspot;
+    GLuint prog[NPROG], tex[NTEX], ubo, vmesh, vscene, vhall, vprim, vspot, vmark, vnone, bmesh, imesh, binst, bhall, bprim, bspot, bmark;
     GLuint fbo, rcol, rdep, rfbo, rtex, ofbo, otex; int w, h, smp, ow, oh, nhall, maxsmp, map; guint8 up[NT], leaves;
     GLint base[NMESH], first[NMESH], nsol[NMESH], ncard[NMESH], ifirst[NMESH], icount[NMESH], nearest;
     struct { GLint M, N, ro, F, sh, team, eye, L, hurt, fog, nd, du, dv, dn, ts, a2c, out, wind, bend; } u[NPROG];
@@ -25,7 +25,7 @@ static GLuint gl_shader(GLenum type, const char *const *part, int n) {
     return q;
 }
 static gboolean gl_programs(void) {
-    static const struct { const char *vs, *fs; } P_[NPROG] = {{"hall_vs", "hall_fs"}, {"mesh_vs", "mesh_fs"}, {"prim_vs", "prim_fs"}, {"scene_vs", "scene_fs"}, {"full_vs", "sky_fs"}, {"ground_vs", "ground_fs"}, {"spot_vs", "part_fs"}, {"spot_vs", "glow_fs"}, {"full_vs", "select_fs"}, {"full_vs", "final_fs"}};
+    static const struct { const char *vs, *fs; } P_[NPROG] = {{"hall_vs", "hall_fs"}, {"mesh_vs", "mesh_fs"}, {"prim_vs", "prim_fs"}, {"scene_vs", "scene_fs"}, {"full_vs", "sky_fs"}, {"ground_vs", "ground_fs"}, {"spot_vs", "part_fs"}, {"spot_vs", "glow_fs"}, {"full_vs", "select_fs"}, {"full_vs", "final_fs"}, {"mark_vs", "mark_fs"}};
     static const char *TN[NTEX] = {"uTex", "uLeaf", "uLabel", "uDecal", "uLight", "uMix", "uShade", "uSky"};
     for (int i = 0; i < NPROG; i++) {
         const char *v[] = {"common", P_[i].vs}, *f[] = {"common", "tex", "metal", "skyfn", P_[i].fs}; GLuint a = gl_shader(GL_VERTEX_SHADER, v, 2), b = a ? gl_shader(GL_FRAGMENT_SHADER, f, 5) : 0; if (!b) return FALSE;
@@ -94,6 +94,7 @@ static gboolean gl_init(void) {
     glGenBuffers(1, &g.ubo); glBindBuffer(GL_UNIFORM_BUFFER, g.ubo); glBufferData(GL_UNIFORM_BUFFER, sizeof(GGlob), NULL, GL_DYNAMIC_DRAW); gl_meshes(); glGenVertexArrays(1, &g.vnone);
     glGenVertexArrays(1, &g.vprim); glBindVertexArray(g.vprim); glGenBuffers(1, &g.bprim); glBindBuffer(GL_ARRAY_BUFFER, g.bprim); for (int i = 0; i < 3; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, i == 2 ? 4 : 3, GL_FLOAT, 0, 40, (void *)(gsize)(i * 12)); }
     glGenVertexArrays(1, &g.vspot); glBindVertexArray(g.vspot); glGenBuffers(1, &g.bspot); glBindBuffer(GL_ARRAY_BUFFER, g.bspot); for (int i = 0; i < 2; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, 0, 32, (void *)(gsize)(i * 16)); glVertexAttribDivisor(i, 1); }
+    glGenVertexArrays(1, &g.vmark); glBindVertexArray(g.vmark); glGenBuffers(1, &g.bmark); glBindBuffer(GL_ARRAY_BUFFER, g.bmark); for (int i = 0; i < 2; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, 0, 32, (void *)(gsize)(i * 16)); }
     glGenFramebuffers(1, &g.fbo); glGenFramebuffers(1, &g.rfbo); glGenFramebuffers(1, &g.ofbo); glGenRenderbuffers(1, &g.rcol); glGenRenderbuffers(1, &g.rdep); glGenTextures(1, &g.rtex); glGenTextures(1, &g.otex);
     GLenum e = glGetError(); if (e) { g_snprintf(gpu_why, sizeof gpu_why, "OpenGL-Fehler 0x%x beim Einrichten", e); return FALSE; }
     return TRUE;
@@ -185,6 +186,11 @@ static void gl_spots(int p, const float *d, int n) {
     if (!n) return;
     glUseProgram(g.prog[p]); glBindVertexArray(g.vspot); glBindBuffer(GL_ARRAY_BUFFER, g.bspot); glBufferData(GL_ARRAY_BUFFER, n * 32, d, GL_STREAM_DRAW); glEnable(GL_BLEND); glDepthMask(0); if (p == G_GLOW) glBlendFunc(GL_ONE, GL_ONE); else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); glDepthMask(1); glDisable(GL_BLEND);
+}
+static void gl_marks(const float *d, int n) {                       // Einschusslöcher: hellen den Untergrund auf oder dunkeln ihn ab
+    if (!n) return;
+    glUseProgram(g.prog[G_MARK]); glBindVertexArray(g.vmark); glBindBuffer(GL_ARRAY_BUFFER, g.bmark); glBufferData(GL_ARRAY_BUFFER, n * 32, d, GL_STREAM_DRAW); glEnable(GL_BLEND); glDepthMask(0); glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR);
+    glDrawArrays(GL_TRIANGLES, 0, n); glDepthMask(1); glDisable(GL_BLEND);
 }
 static void gl_parts(void) {
     static float d[G_N_ELEMENTS(parts) * 8]; int n = 0;

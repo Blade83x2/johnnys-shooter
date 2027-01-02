@@ -77,6 +77,8 @@ Das ist die Standardbelegung. Die Tasten änderst du unter **Einstellungen → T
 Wer zuerst **10 Punkte** hat, gewinnt. Ein Team braucht gemeinsam **20 Punkte**.
 
 - Ein Abschuss bringt 1 Punkt.
+- Schüsse hinterlassen Einschusslöcher. Die ältesten verschwinden nach 400 Löchern, alle zu Beginn einer neuen Runde.
+- Medikits, Munition, Granaten und Waffen auf der Karte gehen kaputt, wenn jemand darauf schießt. Nach 15 Sekunden sind sie wieder da, Waffen nach 25.
 - Die Bombe liegt auf der Karte. Sammle sie ein, bring sie zu A oder B und halte dort 3 Sekunden E.
 - Nach 35 Sekunden explodiert sie und bringt dir 2 Punkte.
 - Wer sie vorher entschärft (5 Sekunden E halten), bekommt stattdessen 2 Punkte.

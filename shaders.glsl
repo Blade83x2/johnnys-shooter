@@ -198,6 +198,21 @@ void main() { float k = c.a, r = dot(q, q); if (big > 3.) { if (r >= 1.) discard
 //@glow_fs
 in vec2 q; flat in vec4 c; out vec4 o;
 void main() { float r = length(q); if (r >= 1.) discard; float st = .45 + .55 * pow(abs(cos(atan(q.y, q.x) * 2.5 + uView.w * 37.)), 3.), k = clamp((st - r) / st, 0., 1.); k = k * k * .9 + exp(-r * r * 22.) * 1.3 + (1. - r) * (1. - r) * .12; o = vec4(k, k * 190. / 255., k * k * 90. / 255., 0); }
+//@mark_vs
+layout(location = 0) in vec4 a; layout(location = 1) in vec4 b;      // Ort, Lage im Loch x | y, Startwert, Art, Stärke
+out vec2 q; flat out vec3 k;
+void main() {
+    vec3 v = a.xyz - uCam.xyz; float D = dot(v.xy, uAxes.xy), N = max(D - (b.z > 2.5 ? .03 + D * .02 : .008 + D * .002), .004); q = vec2(a.w, b.x); k = b.yzw;
+    gl_Position = project(D, dot(v.xy, uAxes.zw), v.z, uView.z, uCam.w); gl_Position.z = (N * (FAR + NEAR) - 2. * FAR * NEAR) / (FAR - NEAR) / N * D;      // etwas näher, damit die Wand das Loch nicht verdeckt; der Boden ist ein riesiges Viereck und in der Tiefe ungenauer
+}
+//@mark_fs
+in vec2 q; flat in vec3 k; out vec4 o;
+void main() {                                                       // wie mark_at() in main.c; 0,5 lässt den Untergrund unverändert
+    int m = int(k.y + .5); float c = float[4](.30, .28, .32, .34)[m], e = float[4](.85, .66, .52, .92)[m], V = float[4](1.5, 1.45, 1.75, .6)[m], l = length(q); if (l >= 1.) discard;
+    float an = atan(q.y, q.x), w = 1. + .16 * sin(an * 3. + k.x) + .12 * sin(an * 5. + k.x * 2.3) + .08 * sin(an * 11. + k.x * 4.1), r = (m == 1 ? length(q * vec2(1.35, .8)) : l) / (m >= 2 ? 1. + (w - 1.) * .4 : w);
+    float rim = sst(c, c + .08, r) * (1. - sst(e * .7, e, r)), f = (1. - .3 * (1. - sst(.3, 1., r))) * (1. + (V * (1. - .4 * q.y) - 1.) * rim); f = mix(f, m == 3 ? .22 : .05, 1. - sst(c - (m == 3 ? .25 : .07), c + .05, r));
+    o = vec4(vec3((1. + (f - 1.) * (1. - sst(.8, 1., l)) * k.z) * .5), 1);
+}
 //@select_fs
 out vec4 o;
 void main() {                                                       // Bühne der Figurenauswahl

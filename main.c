@@ -223,7 +223,7 @@ static float gauss(void) { return (rnd() + rnd() + rnd() + rnd() - 2) * 1.73f; }
 static inline int solid(int x, int y) { return x < 0 || y < 0 || x >= MW || y >= MH || nav[y][x]; }
 
 /* ---------------------------------------------------------------- Audio */
-enum { S_SHOT, S_ESHOT, S_HIT, S_HURT, S_STEP, S_RELOAD, S_PICK, S_BOOM, S_CLICK, S_ALERT, S_PISTOL, S_SMG, S_SHOTGUN, S_SNIPER, S_BEEP, S_BOUNCE, S_BIGBOOM, S_N };
+enum { S_SHOT, S_ESHOT, S_HIT, S_HURT, S_STEP, S_RELOAD, S_PICK, S_BOOM, S_CLICK, S_ALERT, S_PISTOL, S_SMG, S_SHOTGUN, S_SNIPER, S_BEEP, S_BOUNCE, S_BIGBOOM, S_BREAK, S_N };
 #define RATE 44100
 static float *snd[S_N]; static int sndlen[S_N];
 typedef struct { int id, pos; float l, r, az, vol; gboolean at; float s1, s2; } Voice;      // at: hat eine Richtung (az: 0 = vorn, positiv = rechts), sonst nur links/rechts
@@ -243,7 +243,7 @@ static gboolean gpu, gpu_bad;                                       // gpu: dies
 static float fps;
 
 static void synth(void) {
-    static const float len[S_N] = {.28f, .26f, .09f, .22f, .08f, .75f, .3f, 1.1f, .05f, .3f, .22f, .16f, .5f, .8f, .09f, .12f, 2.4f};
+    static const float len[S_N] = {.28f, .26f, .09f, .22f, .08f, .75f, .3f, 1.1f, .05f, .3f, .22f, .16f, .5f, .8f, .09f, .12f, 2.4f, .5f};
     for (int s = 0; s < S_N; s++) {
         int n = sndlen[s] = len[s] * RATE;
         snd[s] = g_new0(float, n);
@@ -274,6 +274,7 @@ static void synth(void) {
             case S_BEEP:  o = sinf(2 * PI * 2100 * t) * (t < .07f ? .35f : 0); break;
             case S_BOUNCE: o = (sinf(2 * PI * 1250 * t) + .6f * sinf(2 * PI * 2900 * t)) * expf(-t * 55) * .3f; break;
             case S_BIGBOOM: lp += (w - lp) * (.35f * expf(-t * 2.5f) + .012f); ph += 2 * PI * (24 + 60 * expf(-t * 5)) / RATE; o = lp * expf(-t * 1.8f) * 2 + sinf(ph) * expf(-t * 2) * 1.1f; break;
+            case S_BREAK: lp += (w - lp) * .55f; { float k = expf(-t * 26) * 1.2f; for (int j = 1; j < 6; j++) if (t > j * .055f) k += expf(-(t - j * .055f) * 70) * (.55f - j * .08f); o = (lp * .8f + .3f * sinf(2 * PI * 1900 * t) * sinf(2 * PI * 730 * t)) * k * .8f; } break;      // Knacken und nachfallende Stücke
             case S_ALERT: o = (sinf(2 * PI * (t < .12f ? 420 : 610) * t) > 0 ? .2f : -.2f) * expf(-t * 7); break;
             }
             snd[s][i] = o;
@@ -468,7 +469,7 @@ static void take_slots(void);
 #define foe foes[eb]
 static void send_names(void);
 static char cfg_name[NAMELEN] = "Spieler", cfg_ip[NAMELEN] = "";
-enum { EV_SHOT = 1, EV_DIE, EV_PICK, EV_SPAWN, EV_ALERT, EV_JOIN, EV_LEAVE, EV_NADE, EV_BOOM, EV_BOMB, EV_BERRY };
+enum { EV_SHOT = 1, EV_DIE, EV_PICK, EV_SPAWN, EV_ALERT, EV_JOIN, EV_LEAVE, EV_NADE, EV_BOOM, EV_BOMB, EV_BERRY, EV_BREAK };
 typedef struct { guint8 k, a, b, c; float x, y, z, X, Y, Z; } PACKED Ev;
 static void emit(Ev e);
 static void net_broadcast_event(const Ev *e);
@@ -822,6 +823,14 @@ static int ray_players(float x, float y, float z0, float ca, float sa, float dz,
     }
     return who;
 }
+/* Nur Server: Der Schuss zerstört Gegenstände auf seinem Weg bis t und fliegt weiter. Sie kommen wieder wie nach dem Aufsammeln */
+static void break_items(int by, float x, float y, float z0, float ca, float sa, float dz, float t) {
+    for (int i = 0; i < NI; i++) {
+        Item *q = &items[i]; const gboolean gun = q->kind >= 10; float al = (q->x - x) * ca + (q->y - y) * sa, z = z0 + dz * al - (gun ? .33f : .21f);
+        if (q->t > 0 || al <= 0 || al >= t || fabsf((q->x - x) * sa - (q->y - y) * ca) > (gun ? .2f : .14f) || fabsf(z) > .13f) continue;
+        q->t = gun ? 25 : 15; emit((Ev){.k = EV_BREAK, .a = by, .b = i});
+    }
+}
 static void hear(int i, float range) {
     Ent q = ent(i);
     if (client) return;
@@ -965,7 +974,7 @@ static void enemy_shoot(void) {
     float a = atan2f(T->y - E.y, T->x - E.x) + gauss() * s, ca = cosf(a), sa = sinf(a);
     float z0 = .52f, dz = (T->z + .42f - z0) / d + gauss() * s * .7f;
     float t = bullet(E.x, E.y, z0, ca, sa, dz);
-    gboolean head = FALSE; int hit = ray_players(E.x, E.y, z0, ca, sa, dz, &t, EID, &head);
+    gboolean head = FALSE; int hit = ray_players(E.x, E.y, z0, ca, sa, dz, &t, EID, &head); break_items(EID, E.x, E.y, z0, ca, sa, dz, t);
     if (hit >= 0) t = fmaxf(.1f, t - .15f);
     V3 m = v3(E.x + cosf(E.yaw) * .4f - sinf(E.yaw) * .07f, E.y + sinf(E.yaw) * .4f + cosf(E.yaw) * .07f, z0);
     emit((Ev){EV_SHOT, EID, hit < 0 ? NOONE : hit, hit < 0 ? 0 : 1, m.x, m.y, m.z, E.x + ca * t * .995f, E.y + sa * t * .995f, z0 + dz * t});
@@ -1069,6 +1078,7 @@ static void update_enemy(float dt) {
     case ST_PATROL:
         sp *= .9f;
         if ((E.look -= dt) <= 0) { E.look = .1f; look_around(); }
+        if (solid(E.gx, E.gy)) patrol_goal();                      // frisch eingestiegen: noch kein Ziel
         if (navigate(E.gx, E.gy, &dx, &dy) < .3f || now_t - seen_at[(int)E.gy][(int)E.gx] < 1) patrol_goal();
         break;
     case ST_COMBAT: {
@@ -1155,6 +1165,7 @@ static void sync_bots(gboolean spawn) {
     eb = k < nbots ? k : 0; if (o != nbots) send_names();
 }
 static int round_size(void) { return size_for(MAXP - slot_count(slot, SL_OFF)); }      // so groß wird die nächste Runde
+static void clear_marks(void);
 static void new_game(void) {
     if (!client) {
         take_slots(); teams = slot_teams(live); tscore[1] = tscore[2] = 0; sync_bots(FALSE);
@@ -1165,7 +1176,7 @@ static void new_game(void) {
     }
     if (!client) { int m = cfg_map < NMAP ? cfg_map : started ? (cur_map + 1 + (int)(rnd() * (NMAP - 1))) % NMAP : cur_map; map_size = round_size(); set_map(m); send_names(); }
     EACH_BOT { E.frags = 0; E.alive = FALSE; }
-    over = FALSE; pn = trn = 0; shake = 0; trigger = FALSE;
+    over = FALSE; pn = trn = 0; shake = 0; trigger = FALSE; clear_marks();
     for (int i = 0; i < NI; i++) items[i].t = 0;
     memset(berry_t, 0, sizeof berry_t); memset(boost_t, 0, sizeof boost_t);
     memset(nades, 0, sizeof nades); blast_t = 0; zoom = click = FALSE; place_bomb();
@@ -1188,6 +1199,9 @@ static void feed_add(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); g_vsnprintf(feed[0], sizeof feed[0], fmt, ap); va_end(ap);
     feed_t = 6;
 }
+static int bullet_mark(V3 o, V3 *h, int w);
+static void shatter(const Item *q);
+static void update_bits(float dt);
 /* Sicht- und hörbare Folgen eines Ereignisses – läuft auf Server und allen Clients gleich */
 static void apply_event(const Ev *e) {
     int a = e->a, b = e->b;
@@ -1199,8 +1213,10 @@ static void apply_event(const Ev *e) {
         if (is_ki(a)) { Enemy *q = &bots[a - KI]; q->flash = .06f; q->revealed = 2; play_at(S_ESHOT, q->x, q->y, .9f); }
         else if (a == me) { float c = cosf(P.yaw), s = sinf(P.yaw); f = v3(P.x + c * .35f - s * .09f, P.y + s * .35f + c * .09f, P.z + EYE - .07f + .35f * tanf(P.pitch)); }
         else { pl[a].flash = .06f; pl[a].revealed = 2; if (!more) play_at(WP[w].snd, pl[a].x, pl[a].y, .9f); }
+        int auf = 1; if (!hit) { Ent q = ent(a); V3 o = is_ki(a) ? v3(q.x, q.y, .52f) : v3(q.x, q.y, q.z + EYE); auf = bullet_mark(o, &h, w < NW ? w : 0); }
         tracer(f, h, is_ki(a));
-        if (!hit && OUTSIDE && hypotf(h.x - f.x, h.y - f.y) > 57) break;     // in den Himmel geschossen
+        if (!auf) break;                                            // in den Himmel geschossen
+        if (auf == 2) { spark(h, 14, .7f, .75f, .88f, 1, .016f, .5f); break; }      // Wasser spritzt
         if (!hit) { if (is_ki(a)) spark(h, 7, 1, 1, .45f, .25f, .012f, .35f); else spark(h, 9, 1.1f, 1, .8f, .4f, .012f, .4f); break; }
         if (b != me) spark(h, 12, 1.4f, .4f, .8f, 1, .014f, .45f);
         if (is_ki(b)) bots[b - KI].hurt = 1; else if (b < MAXP) pl[b].hurt = 1;
@@ -1209,6 +1225,7 @@ static void apply_event(const Ev *e) {
         }
         if (a == me) { P.hitmark = .18f; P.headmark = hit == 2; if (!more || hit == 2) play(S_HIT, .7f, .7f); }
         break; }
+    case EV_BREAK: if (client) items[b].t = 1; shatter(&items[b]); play_at(S_BREAK, items[b].x, items[b].y, 1); break;
     case EV_BERRY: berry_t[b] = BERRY_BACK; boost_t[bix(a)] = BOOST_TIME; if (a == me) play(S_PICK, .8f, .8f); else { Ent q = ent(a); play_at(S_PICK, q.x, q.y, .7f); } break;
     case EV_DIE:
         boost_t[bix(a)] = 0;
@@ -1292,7 +1309,7 @@ static void fire(int i, float x, float y, float z, float a0, float dz0, int w) {
     for (int n = 0; n < q->pellets && !over; n++) {
         float a = a0 + gauss() * q->pspread, dz = dz0 + gauss() * q->pspread, ca = cosf(a), sa = sinf(a), z0 = z + EYE;
         float t = bullet(x, y, z0, ca, sa, dz);
-        gboolean head = FALSE; int v = ray_players(x, y, z0, ca, sa, dz, &t, i, &head);
+        gboolean head = FALSE; int v = ray_players(x, y, z0, ca, sa, dz, &t, i, &head); break_items(i, x, y, z0, ca, sa, dz, t);
         float dmg = head ? q->head : q->dmg;
         if (q->pellets > 1) dmg *= clampf(1.25f - t * .11f, .35f, 1);      // Schrot verliert auf Entfernung
         if (v >= 0) t = fmaxf(.05f, t - .1f);
@@ -1339,7 +1356,7 @@ static void update_fx(float dt) {
         if (q->life <= 0 || (OUTSIDE ? blocked_at(q->x, q->y, q->z, 0) : solid(q->x, q->y))) { *q = parts[--pn]; i--; }
     }
     for (int i = 0; i < trn; i++) if ((tracers[i].t -= dt) <= 0) tracers[i--] = tracers[--trn];
-    shake = fmaxf(0, shake - dt * 2.5f); blast_t = fmaxf(0, blast_t - dt * 2.2f);
+    update_bits(dt); shake = fmaxf(0, shake - dt * 2.5f); blast_t = fmaxf(0, blast_t - dt * 2.2f);
     for (int i = 0; i < NNADE; i++) if (nades[i].on) { sim_nade(&nades[i], dt); if (nades[i].fuse < -1) nades[i].on = FALSE; }
     if (bomb.state == B_PLANTED && (bomb.beep -= dt) <= 0) { bomb.beep = .1f + .9f * clampf(bomb.t / BOMB_TIME, 0, 1); play_at(S_BEEP, bomb.x, bomb.y, 1.3f); }
     for (int i = 0; i < MAXP; i++) {
@@ -1450,7 +1467,7 @@ static void update(float dt) {
 #define PORT_BASE 45454
 #define PORT_MIN 1024                                               // darunter nur mit Root-Rechten
 #define PORT_MAX 65535
-#define PROTO 10
+#define PROTO 11
 #define MAGIC 0x4E484F4Au
 enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
 typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;
@@ -1593,7 +1610,7 @@ static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
     }
     if (type == S_WELCOME && len == 1 && !client) {
         if (d[0] == 0 || d[0] >= MAXP) return FALSE;
-        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); memset(bots, 0, sizeof bots); eb = nbots = 0; memset(boost_t, 0, sizeof boost_t);
+        client = TRUE; me = d[0]; started = TRUE; over = FALSE; home_diff = diff; pn = trn = 0; clear_marks(); memset(pl, 0, sizeof pl); memset(nades, 0, sizeof nades); memset(bots, 0, sizeof bots); eb = nbots = 0; memset(boost_t, 0, sizeof boost_t);
         P.active = TRUE; P.x = bomb_at[2][0]; P.y = bomb_at[2][1]; net_msg[0] = 0; cfg_save(); set_capture(TRUE); return TRUE;
     }
     if (!client) return FALSE;
@@ -1605,13 +1622,14 @@ static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
         Ev e; memcpy(&e, d, sizeof e);
         if (!fin_at(&e, offsetof(Ev, x), 6) || (!valid_id(e.a) && !(e.k == EV_BOOM && e.a == NOONE))) return FALSE;      // NOONE: der Bombenleger hat das Spiel verlassen
         if (e.k == EV_BERRY && e.b >= nberry) return e.b < MAXBERRY;
-        if (e.k == EV_PICK ? e.b >= NI : e.k == EV_SPAWN || e.k == EV_JOIN || e.k == EV_LEAVE ? e.a >= MAXP : e.k == EV_NADE ? e.b >= NNADE : e.k == EV_SHOT || e.k == EV_DIE ? (e.k == EV_SHOT && e.c >> 4 >= NW) || (!valid_id(e.b) && e.b != NOONE) : 0) return FALSE;
-        e.x = clampf(e.x, 1, MW - 1); e.y = clampf(e.y, 1, MH - 1); e.X = clampf(e.X, -80, 80); e.Y = clampf(e.Y, -80, 80); e.z = clampf(e.z, 0, 8); e.Z = clampf(e.Z, -50, 50);
+        if (e.k == EV_PICK || e.k == EV_BREAK ? e.b >= NI : e.k == EV_SPAWN || e.k == EV_JOIN || e.k == EV_LEAVE ? e.a >= MAXP : e.k == EV_NADE ? e.b >= NNADE : e.k == EV_SHOT || e.k == EV_DIE ? (e.k == EV_SHOT && e.c >> 4 >= NW) || (!valid_id(e.b) && e.b != NOONE) : 0) return FALSE;
+        e.x = clampf(e.x, 1, MW - 1); e.y = clampf(e.y, 1, MH - 1); e.X = clampf(e.X, -80, 140); e.Y = clampf(e.Y, -80, 140); e.z = clampf(e.z, 0, 8); e.Z = clampf(e.Z, -50, 50);
         apply_event(&e); return TRUE;
     }
     if (type == S_SNAP && len == sizeof(MSnap)) {
         MSnap m; memcpy(&m, d, sizeof m);
         if (!fin_at(&m, offsetof(MSnap, over_t), 1) || m.nbots > MAXBOT) return FALSE;
+        if (over && !m.over) clear_marks();                         // neue Runde
         over = !!m.over; winner = m.winner; over_t = m.over_t; diff = MIN(m.diff, 2);
         for (int i = 0; i < NI; i++) items[i].t = m.items >> i & 1 ? 0 : 1;
         for (int i = 0; i < nberry; i++) berry_t[i] = m.berry[i / 8] >> i % 8 & 1 ? 0 : 1;
@@ -2592,7 +2610,7 @@ static void make_deco(void) {
 }
 static void set_map(int m) {
     static guint8 tried[NT]; static int shown = -1; if (m + NMAP * map_size == shown) return;
-    shown = m + NMAP * map_size; map_gen++; SHN = (const int[NSIZE]){1024, 1024, 1536, SHMAX}[map_size];
+    shown = m + NMAP * map_size; map_gen++; clear_marks(); SHN = (const int[NSIZE]){1024, 1024, 1536, SHMAX}[map_size];
     set_grid(m); make_sites(); nberry = nfly = 0;
     if (no_tex) return;
     for (int t = 0; t < NT; t++) if (!tried[t] && ((t >= 6 && t <= 8) || (t < 6) == (m == MAP_HALL))) { make_texture(t); tried[t] = 1; }
@@ -3132,6 +3150,126 @@ static void draw_items(void) {
         }
     }
 }
+/* ------------------------------------------------ Einschusslöcher und Trümmer
+ * Die Löcher sitzen auf der sichtbaren Oberfläche: Der Schuss wird gegen die Dreiecke der Modelle gerechnet, nicht gegen die einfacheren
+ * Kollisionskörper. Jeder Rechner macht das für sich, der Server meldet nur den Schuss. */
+enum { MK_STONE, MK_WOOD, MK_METAL, MK_SOIL };
+typedef struct { V3 p, n; float r, seed, bq, bl, bx, by, h; int kind; } Mark;      // bq, bl, bx, by, h: Stämme wiegen sich im Wind, das Loch wiegt mit
+static Mark marks[400]; static int nmark, markpos;                  // Ringpuffer: das älteste Loch verschwindet zuerst
+typedef struct { V3 p, v; float yaw, spin, life, s[3], c[3], e; } Bit;
+static Bit bits[120]; static int nbit;
+static void clear_marks(void) { nmark = markpos = nbit = 0; }
+static gboolean ray_inst(const Inst *q, V3 o, V3 d, float *t, V3 *n, int *mat) {
+    const Mesh *m = &mesh[q->mesh]; const float c = cosf(q->yaw), s = sinf(q->yaw), k = 1 / q->sc, ox = o.x - q->x, oy = o.y - q->y; gboolean hit = FALSE;
+    const V3 O = v3((ox * c + oy * s) * k, (oy * c - ox * s) * k, (o.z - q->z) * k), D = v3((d.x * c + d.y * s) * k, (d.y * c - d.x * s) * k, d.z * k);
+    for (int i = 0; i < m->ni; i += 3) {
+        const MVert *A = &m->v[m->i[i]], *B = &m->v[m->i[i + 1]], *C = &m->v[m->i[i + 2]]; if (A->mat >= 8 && A->mat <= 11) continue;      // durch Blätter geht der Schuss hindurch
+        V3 a = v3(A->p[0], A->p[1], A->p[2]), e1 = sub(v3(B->p[0], B->p[1], B->p[2]), a), e2 = sub(v3(C->p[0], C->p[1], C->p[2]), a), h = cross(D, e2), r = sub(O, a); float det = dot(e1, h); if (fabsf(det) < 1e-9f) continue;
+        float iv = 1 / det, u = dot(r, h) * iv; if (u < 0 || u > 1) continue;
+        V3 x = cross(r, e1); float v = dot(D, x) * iv, w = dot(e2, x) * iv; if (v < 0 || u + v > 1 || w <= .01f || w >= *t) continue;
+        V3 f = norm(cross(e1, e2)); if (dot(f, D) > 0) f = vmul(f, -1);
+        *t = w; *n = v3(f.x * c - f.y * s, f.x * s + f.y * c, f.z); *mat = A->mat; hit = TRUE;
+    }
+    return hit;
+}
+/* Erste sichtbare Fläche entlang des Schusses; d hat waagerecht die Länge 1. inst: getroffenes Modell, sonst -1 */
+static gboolean ray_seen(V3 o, V3 d, float *t, V3 *n, int *kind, int *inst) {
+    *t = 60; *inst = -1; gboolean hit = FALSE;
+    if (!OUTSIDE) {
+        int side = 0, cx = 0, cy = 0; *t = cast(o.x, o.y, d.x, d.y, 60, &side, &cx, &cy); if (*t >= 60) return FALSE;
+        *n = side ? v3(0, d.y > 0 ? -1 : 1, 0) : v3(d.x > 0 ? -1 : 1, 0, 0); *kind = strchr("#B", cmap->row[cy][cx]) ? MK_STONE : MK_METAL;
+        float q = d.z < 0 ? -o.z / d.z : d.z > 0 ? (CEIL - o.z) / d.z : 99; if (q < *t) { *t = q; *n = v3(0, 0, d.z < 0 ? 1 : -1); *kind = d.z < 0 ? MK_METAL : MK_STONE; }
+        return TRUE;
+    }
+    if (d.z < -1e-5f && -o.z / d.z < *t) { *t = -o.z / d.z; *n = v3(0, 0, 1); *kind = MK_SOIL; hit = TRUE; }
+    for (int i = 0; i < ninst; i++) {
+        const Inst *q = &scn[i]; if (q->mesh == N_GRASS || q->mesh == N_GRASS_B || q->mesh == N_BUSH) continue;
+        float x = q->x - o.x, y = q->y - o.y, al = x * d.x + y * d.y, pe = fabsf(x * d.y - y * d.x); int mat; if (pe > q->R || al < -q->R || al - q->R > *t || !ray_inst(q, o, d, t, n, &mat)) continue;
+        *kind = mat == 12 || mat == 14 ? MK_STONE : mat >= 13 ? MK_WOOD : MK_METAL; *inst = i; hit = TRUE;
+    }
+    return hit;
+}
+static void mark_axes(V3 n, V3 *a, V3 *b) { *a = fabsf(n.z) > .95f ? v3(1, 0, 0) : norm(cross(v3(0, 0, 1), n)); *b = cross(n, *a); *a = cross(*b, n); }
+/* Liegt der Punkt noch auf derselben Fläche? Sonst ragt das Loch über eine Kante hinaus */
+static gboolean on_face(V3 p, V3 n, int inst) {
+    V3 o = vadd(p, vmul(n, .05f)), i = vadd(p, vmul(n, -.05f));
+    if (inst >= 0) { float t = .075f; V3 q; int m; return ray_inst(&scn[inst], o, vmul(n, -1), &t, &q, &m) && t > .025f && dot(q, n) > .6f; }
+    if (OUTSIDE) return TRUE;
+    return p.z > -.01f && p.z < CEIL + .01f && !solid(floorf(o.x), floorf(o.y)) && (fabsf(n.z) > .5f || solid(floorf(i.x), floorf(i.y)));
+}
+/* Loch zu einem Schuss anlegen; h: Einschlag. Liefert 0 = nichts getroffen, 1 = Loch, 2 = Wasser */
+static int bullet_mark(V3 o, V3 *h, int w) {
+    if (no_tex || (OUTSIDE && !gmix)) return 1;
+    static const float R[NW] = {.045f, .04f, .037f, .028f, .06f}; V3 d = sub(*h, o), n, a, b; float l = hypotf(d.x, d.y), t; int kind, inst; if (l < .01f) return 1;
+    d = vmul(d, 1 / l); if (!ray_seen(o, d, &t, &n, &kind, &inst)) return 0;
+    *h = vadd(o, vmul(d, t)); V3 p = *h;
+    if (OUTSIDE && inst < 0) {
+        int u = (p.x + GX0) * 16, v = (p.y + GY0) * 16; if (u < 0 || v < 0 || u >= GWN || v >= GWN) return cur_map == MAP_ISLAND ? 2 : 1;
+        if (gmix[v * GWN + u][2] > 90) return 2;
+    }
+    Mark *m = &marks[markpos]; *m = (Mark){.p = p, .n = n, .r = R[w] * rr(.85f, 1.15f), .seed = rr(0, 50), .kind = kind}; mark_axes(n, &a, &b);
+    for (int k = 0; k < 4; k++) { gboolean ok = TRUE; for (int q = 0; q < 4 && ok; q++) ok = on_face(vadd(p, vmul(q & 2 ? a : b, q & 1 ? m->r : -m->r)), n, inst); if (ok) break; if (k == 3) return 1; m->r *= .65f; }
+    if (inst >= 0) { const Inst *s = &scn[inst]; wind_bend(s->mesh, &m->bq, &m->bl); m->bx = s->x; m->by = s->y; m->h = fmaxf(0, p.z - s->z) / s->sc; m->bq *= s->sc; m->bl *= s->sc; }
+    markpos = (markpos + 1) % (int)G_N_ELEMENTS(marks); nmark = MIN(nmark + 1, (int)G_N_ELEMENTS(marks)); return 1;
+}
+/* Helligkeit des Untergrunds im Loch, q = Ort im Loch (-1 bis 1). Dieselbe Formel steht in shaders.glsl (mark_fs) */
+static float mark_at(float x, float y, float seed, int kind) {
+    static const float C[4] = {.30f, .28f, .32f, .34f}, O[4] = {.85f, .66f, .52f, .92f}, V[4] = {1.5f, 1.45f, 1.75f, .6f};
+    float l = hypotf(x, y); if (l >= 1) return 1;
+    float an = atan2f(y, x), w = 1 + .16f * sinf(an * 3 + seed) + .12f * sinf(an * 5 + seed * 2.3f) + .08f * sinf(an * 11 + seed * 4.1f), r = (kind == MK_WOOD ? hypotf(x * 1.35f, y * .8f) : l) / (kind == MK_METAL || kind == MK_SOIL ? 1 + (w - 1) * .4f : w), c = C[kind], o = O[kind];
+    float rim = sst(c, c + .08f, r) * (1 - sst(o * .7f, o, r)), f = (1 - .3f * (1 - sst(.3f, 1, r))) * (1 + (V[kind] * (1 - .4f * y) - 1) * rim); f += ((kind == MK_SOIL ? .22f : .05f) - f) * (1 - sst(c - (kind == MK_SOIL ? .25f : .07f), c + .05f, r));
+    return 1 + (f - 1) * (1 - sst(.8f, 1, l));
+}
+static void gl_marks(const float *d, int n);
+static void draw_marks(void) {
+    static float d[G_N_ELEMENTS(marks) * 48]; int n = 0;
+    for (int i = 0; i < nmark; i++) {
+        const Mark *m = &marks[i]; V3 p = m->p, a, b; if (m->bq > 0) { float wx, wy, k = (m->bq * m->h + m->bl) * m->h; wind_at(m->bx, m->by, &wx, &wy); p.x += wx * k; p.y += wy * k; }
+        V3 v = sub(p, v3(cx0, cy0, cz0)); float D = v.x * cfx + v.y * cfy, S = v.x * crx + v.y * cry, px = m->r * SC / D; if (D < .06f || dot(v, m->n) >= 0 || px < .4f || fabsf(S) * SC > (W * .5f + px) * D + SC * m->r) continue;
+        const float k = fminf(1, px / 1.5f) * (OUTSIDE ? 1 - fog_of(D) : 1); mark_axes(m->n, &a, &b);
+        V3 q[4]; for (int c = 0; c < 4; c++) q[c] = vadd(p, vadd(vmul(a, c & 1 ? m->r : -m->r), vmul(b, c & 2 ? m->r : -m->r)));
+        if (gpu) { static const int I[6] = {0, 1, 2, 2, 1, 3}; for (int c = 0; c < 6; c++) { const int j = I[c]; const float e[8] = {q[j].x, q[j].y, q[j].z, j & 1 ? 1 : -1, j & 2 ? 1 : -1, m->seed, m->kind, k}; memcpy(d + n, e, sizeof e); n += 8; } continue; }
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, nv = dot(v, m->n); gboolean near = FALSE;
+        for (int c = 0; c < 4; c++) { V3 e = sub(q[c], v3(cx0, cy0, cz0)); float f = e.x * cfx + e.y * cfy; if (f < .02f) { near = TRUE; break; } float sx = W * .5f + (e.x * crx + e.y * cry) / f * SC, sy = HOR - e.z / f * SC; x0 = fminf(x0, sx); x1 = fmaxf(x1, sx); y0 = fminf(y0, sy); y1 = fmaxf(y1, sy); }
+        if (near) continue;
+        for (int y = clampf(y0, 0, H); y < (int)clampf(y1 + 1, 0, H); y++) for (int x = clampf(x0, 0, W); x < (int)clampf(x1 + 1, 0, W); x++) {
+            float c = (x + .5f - W * .5f) / SC; V3 rd = v3(cfx + crx * c, cfy + cry * c, (HOR - y - .5f) / SC); float de = dot(rd, m->n); if (de > -1e-5f) continue;
+            float t = nv / de; if (t <= 0 || t - .008f - t * .002f > zb[y * W + x]) continue;
+            V3 e = sub(vmul(rd, t), v); float f = 1 + (mark_at(dot(e, a) / m->r, dot(e, b) / m->r, m->seed, m->kind) - 1) * k; guint32 *o = &fb[y * stride + x]; if (f != 1) *o = pack((*o >> 16 & 255) * f, (*o >> 8 & 255) * f, (*o & 255) * f);
+        }
+    }
+    if (gpu) gl_marks(d, n / 8);
+}
+/* Zerschossener Gegenstand: Stücke in seinen Farben fliegen davon und bleiben kurz liegen */
+static void shatter(const Item *q) {
+    static const struct { float s[3], c[3], e; int n; } T[4][3] = {
+        {{{.035f, .05f, .008f}, {.92f, .92f, .92f}, .1f, 9}, {{.03f, .018f, .008f}, {1, .1f, .1f}, .5f, 4}, {{.02f, .006f, .006f}, {.16f, .17f, .2f}, 0, 2}},
+        {{{.035f, .05f, .007f}, {.3f, .38f, .2f}, .05f, 7}, {{.04f, .01f, .006f}, {1, .75f, .1f}, .4f, 2}, {{.022f, .007f, .007f}, {.9f, .65f, .2f}, .25f, 8}},
+        {{{.045f, .035f, .007f}, {.25f, .28f, .2f}, 0, 8}, {{.04f, .01f, .006f}, {1, .3f, .1f}, .5f, 3}, {{.02f, .02f, .018f}, {.2f, .26f, .16f}, 0, 2}},
+        {{{.06f, .014f, .012f}, {.16f, .17f, .2f}, 0, 6}, {{.03f, .02f, .01f}, {.3f, .32f, .36f}, 0, 5}, {{.014f, .014f, .008f}, {.15f, .75f, 1}, .6f, 4}}};
+    const int k = q->kind >= 10 ? 3 : q->kind; const V3 c = v3(q->x, q->y, k == 3 ? .32f : .2f);
+    for (int g = 0; g < 3; g++) for (int i = 0; i < T[k][g].n; i++) {
+        if (nbit == (int)G_N_ELEMENTS(bits)) memmove(bits, bits + 1, sizeof(Bit) * --nbit);
+        Bit *b = &bits[nbit++]; float a = rr(0, 2 * PI), v = rr(.3f, 1.5f); *b = (Bit){.p = vadd(c, v3(rr(-.07f, .07f), rr(-.07f, .07f), rr(-.06f, .06f))), .v = v3(cosf(a) * v, sinf(a) * v, rr(.5f, 2.1f)), .yaw = a, .spin = rr(-14, 14), .life = rr(4, 7), .e = T[k][g].e};
+        for (int j = 0; j < 3; j++) { b->s[j] = T[k][g].s[j] * rr(.7f, 1.2f); b->c[j] = T[k][g].c[j]; }
+    }
+    spark(c, 24, 1.3f, .8f, .8f, .75f, .012f, .5f); spark(c, 8, .5f, .5f, .48f, .44f, .11f, .7f);
+}
+static void update_bits(float dt) {
+    for (int i = 0; i < nbit; i++) {
+        Bit *b = &bits[i]; if ((b->life -= dt) <= 0) { *b = bits[--nbit]; i--; continue; }
+        b->v.z -= 6.5f * dt; float x = b->p.x + b->v.x * dt, y = b->p.y + b->v.y * dt; b->yaw += b->spin * dt;
+        if (OUTSIDE ? blocked_at(x, b->p.y, b->p.z, .02f) : solid(floorf(x), floorf(b->p.y))) b->v.x *= -.4f; else b->p.x = x;
+        if (OUTSIDE ? blocked_at(b->p.x, y, b->p.z, .02f) : solid(floorf(b->p.x), floorf(y))) b->v.y *= -.4f; else b->p.y = y;
+        b->p.z += b->v.z * dt; if (b->p.z < b->s[2]) { b->p.z = b->s[2]; b->v.z = b->v.z < -.5f ? b->v.z * -.35f : 0; const float f = b->v.z > 0 ? .6f : expf(-dt * 9); b->v.x *= f; b->v.y *= f; b->spin *= f; }
+    }
+}
+static void draw_bits(void) {
+    for (int i = 0; i < nbit; i++) {
+        const Bit *b = &bits[i]; float dx = b->p.x - cx0, dy = b->p.y - cy0, k = fminf(1, b->life * 2); if (dx * cfx + dy * cfy < -.1f || hypotf(dx, dy) > (zoom ? 40 : 14)) continue;
+        Frame f = world_frame(b->p.x, b->p.y, b->p.z, b->yaw); Prim p = {BOX, v3(-b->s[0] * k, -b->s[1] * k, -b->s[2] * k), v3(b->s[0] * k, b->s[1] * k, b->s[2] * k), 0, b->c[0], b->c[1], b->c[2], b->e}; draw_prims(&p, 1, &f);
+    }
+}
 static void draw_fx(void) {
     for (int i = 0; i < trn; i++) {
         Tracer *t = &tracers[i]; Frame f = world_frame(0, 0, 0, 0);
@@ -3288,7 +3426,7 @@ static void render_game(void) {
     flashl = P.flash > 0 ? 1.1f : 0;
     render_world();
     if (OUTSIDE && !gpu) { EACH_BOT if (E.alive) figure_shadow(E.x, E.y, 0); for (int i = 0; i < MAXP; i++) if (pl[i].active && pl[i].alive && started) figure_shadow(pl[i].x, pl[i].y, pl[i].z); }
-    draw_bugs(); draw_deco(); draw_items();
+    draw_marks(); draw_bugs(); draw_deco(); draw_items(); draw_bits();
     EACH_BOT if (E.alive && visible(E.x, E.y, .42f)) draw_enemy();
     draw_players(); draw_bombs();
     if (P.alive && started && !zoom) draw_weapon();
@@ -4168,6 +4306,9 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
     if (mode == 1) goto bomben;
     P.x = 8.5f; P.y = 8.5f; P.yaw = 0; keys[K_W] = TRUE; run_net(.4f); keys[K_W] = FALSE; run_net(.2f);
     NCHECK(P.x > 9 && fabsf(pl[0].x - 11.5f) < .05f, "Eigene Bewegung und Position des Gastgebers");
+    {   int i = -1; float a = 0; for (int k = 0; k < NI && i < 0; k++) if (items[k].t <= 0 && hypotf(items[k].x - 11.5f, items[k].y - 8.5f) > 4) for (int w = 0; w < 8 && i < 0; w++) { a = w * PI / 4; if (!blocked(items[k].x - cosf(a) * 1.5f, items[k].y - sinf(a) * 1.5f, .25f) && clear_line(items[k].x - cosf(a) * 1.5f, items[k].y - sinf(a) * 1.5f, items[k].x, items[k].y)) i = k; }
+        P.x = items[i].x - cosf(a) * 1.5f; P.y = items[i].y - sinf(a) * 1.5f; P.yaw = a; P.pitch = atanf(((items[i].kind >= 10 ? .33f : .21f) - EYE) / 1.5f); run_net(.3f); click = trigger = TRUE; UNTIL(nbit > 0, 3); trigger = FALSE; run_net(.2f);
+        NCHECK(nbit > 0 && items[i].t > 0 && nmark > 0 && client, "Gast zerschießt einen Gegenstand: der Server nimmt ihn weg, beim Gast fliegen %d Trümmer, %d Einschusslöcher", nbit, nmark); P.pitch = 0; P.mags[0] = WP[0].mag; }
     P.x = 9; P.y = 8.5f; P.yaw = 0; P.pitch = -.05f; shot(dir, "mitspieler", 1280, 720);
     float hp0 = pl[0].hp; trigger = TRUE; t0 = g_get_monotonic_time();
     while (P.frags < 1 && g_get_monotonic_time() < t0 + 6e6) { P.yaw = atan2f(pl[0].y - P.y, pl[0].x - P.x); P.pitch = atanf((.45f - EYE) / 2.5f); step(); g_usleep(8000); }
@@ -4613,6 +4754,38 @@ static int selftest(const char *dir, const char *part) {            // part: bas
             P.x = V[m - 1][k][0] + GOX[cur_size]; P.y = V[m - 1][k][1] + GOY[cur_size]; P.yaw = V[m - 1][k][2]; P.pitch = .03f; E.x = P.x + cosf(P.yaw + .22f) * 2.4f; E.y = P.y + sinf(P.yaw + .22f) * 2.4f; E.yaw = P.yaw + PI - .4f; foe = m + k; cfg_rob = m; g_snprintf(nm, sizeof nm, "karte%d_%d", m, k); shot(dir, nm, 1280, 720);
         }
         P.x = cmap->house[0].x + 2.2f; P.y = cmap->house[0].y + 1.9f; P.yaw = -1.1f; E.x = E.y = 1; g_snprintf(nm, sizeof nm, "karte%d_innen", m); shot(dir, nm, 1280, 720); P.x = SITES[0][0] - 1.6f; P.y = SITES[0][1] + 1.2f; P.yaw = -.6f; g_snprintf(nm, sizeof nm, "karte%d_platz", m); shot(dir, nm, 1280, 720); cfg_map = MAP_HALL; if (m == NMAP - 1) { klein = TRUE; new_game(); }
+    }
+    if (PART("einschuss")) for (int m = 0; m < NMAP; m++) {         // Löcher liegen auf dem, was man sieht; Gegenstände zerbrechen
+        const char *N = MAPS[m].name; klein = FALSE; cfg_map = m; new_game(); started = FALSE; EACH_BOT E.alive = FALSE; resize(960, 540); int n = 0, lose = 0, zu = 0, kein = 0, art[4] = {0}; double ms = 0;
+        for (int i = 0; i < NI; i++) items[i].t = 99;
+        for (int k = 0; k < 160; k++) {
+            const int q = k % NSPAWN, at = markpos; P.x = spawns[q][0]; P.y = spawns[q][1]; P.z = 0; P.yaw = rr(-PI, PI); P.pitch = rr(-.5f, .22f); P.alive = TRUE; gint64 a = g_get_monotonic_time(); fire(me, P.x, P.y, 0, P.yaw, tanf(P.pitch), W_SNIPER); ms = fmax(ms, (g_get_monotonic_time() - a) / 1e3); pn = trn = 0;
+            if (at == markpos) { kein++; continue; }
+            const Mark *h = &marks[at]; n++; art[h->kind]++; render(); float dx = h->p.x - cx0, dy = h->p.y - cy0, D = dx * cfx + dy * cfy, x = W * .5f + (dx * crx + dy * cry) / D * SC, y = HOR - (h->p.z - cz0) / D * SC; if (D < .1f || D > 25 || x < 0 || y < 0 || x >= W || y >= H) continue;
+            float z = zb[(int)y * W + (int)x]; if (z > D + .05f + D * .02f) { lose++; printf("        schwebt: %.2f/%.2f/%.2f, Art %d, %.2f davor\n", h->p.x, h->p.y, h->p.z, h->kind, z - D); } else if (z < D - .05f - D * .02f) zu++;
+        }
+        CHECK(n > 70 && lose <= 2 && zu < n / 3 && ms < 12, "%s: %d Einschusslöcher (Stein %d, Holz %d, Metall %d, Boden %d), %d schweben, %d hinter Blättern, %d-mal Himmel oder Wasser, höchstens %.1f ms je Schuss", N, n, art[0], art[1], art[2], art[3], lose, zu, kein, ms);
+        int heil = 0, kaputt = 0, soll = 0; nbit = 0;
+        for (int i = 0; i < NI; i++) for (int w = 0; w < 16; w++) {
+            const float a = w * PI / 8, x = items[i].x - cosf(a) * 1.1f, y = items[i].y - sinf(a) * 1.1f, z = items[i].kind >= 10 ? .33f : .21f; if (blocked(x, y, .1f) || !clear_line(x, y, items[i].x, items[i].y) || bullet(x, y, EYE, cosf(a), sinf(a), (z - EYE) / 1.1f) < 1.2f) continue;
+            for (int k = 0; k < NI; k++) items[k].t = k == i ? 0 : 99;
+            soll++; P.x = x; P.y = y; fire(me, x, y, 0, a, (z + .35f - EYE) / 1.1f, W_SNIPER); heil += items[i].t <= 0; fire(me, x, y, 0, a, (z - EYE) / 1.1f, W_SNIPER); kaputt += items[i].t > 10 && nbit > 8; break;
+        }
+        P.active = FALSE; for (int k = 0; k < NI; k++) items[k].t = fminf(items[k].t, 20); for (int k = 0; k < 21 * 60; k++) { for (int i = 0; i < NI; i++) if (items[i].t > 0) items[i].t -= 1 / 60.f; update_bits(1 / 60.f); } int da = 0; for (int i = 0; i < NI; i++) da += items[i].t <= 0; P.active = TRUE;
+        CHECK(soll > NI / 2 && heil == soll && kaputt == soll && da == NI && !nbit, "%s: %d von %d beschossenen Gegenständen zerbrechen, knapp darüber bleiben %d heil, später sind alle %d wieder da", N, kaputt, soll, heil, da);
+        {   static const float V[NMAP][3] = {{8.5f, 8.5f, .1f}, {9.5f, 9.5f, -.6f}, {12.3f, 5.6f, -.35f}, {4.6f, 10.6f, -.55f}}; new_game(); started = TRUE; EACH_BOT E.alive = FALSE; now_t = 20; feed_t = 0; P.x = V[m][0] + GOX[cur_size]; P.y = V[m][1] + GOY[cur_size]; P.yaw = V[m][2]; P.pitch = 0; P.swap = 0;
+            for (int k = 0; k < 60; k++) fire(me, P.x, P.y, 0, P.yaw + rr(-.7f, .7f), rr(-.35f, .2f), (const int[]){W_RIFLE, W_SNIPER, W_PISTOL}[k % 3]);
+            for (int i = 0; i < NI; i++) if (hypotf(items[i].x - P.x, items[i].y - P.y) < 5) items[i].t = 0;
+            pn = trn = 0; now_t = 20; P.flash = P.recoil = shake = 0; char nm[32]; double f[2] = {0}; const gboolean gl = gl_offscreen();
+            for (int g_ = 0; g_ <= gl; g_++) { gpu = g_; g_snprintf(nm, sizeof nm, "loch_%d_%s", m, g_ ? "gpu" : "cpu"); const int all = nmark; nmark = 0; g_strlcat(nm, "_ohne", sizeof nm); shot(dir, nm, 1280, 720); nm[strlen(nm) - 5] = 0; guint32 *o = g_new(guint32, 1280 * 720); for (int y = 0; y < 720; y++) memcpy(o + y * 1280, out + y * ostride, 5120);
+                nmark = all; shot(dir, nm, 1280, 720); for (int y = 0; y < 720; y++) for (int x = 0; x < 1280; x++) f[g_] += abs((int)luma(out[y * ostride + x]) - (int)luma(o[y * 1280 + x])) / 16.; g_free(o); }
+            {   int i = 0; for (int k = 0; k < NI; k++) if (items[k].kind == (const int[]){0, 11, 1, 2}[m] || (m == 1 && items[k].kind >= 10)) i = k;      // Nahaufnahme: Trümmer und Löcher dicht vor der Kamera
+                gpu = gl; clear_marks(); float a = 0; for (int k = 0; k < 16; k++) { a = k * PI / 8; if (!blocked(items[i].x - cosf(a) * .9f, items[i].y - sinf(a) * .9f, .2f) && clear_line(items[i].x - cosf(a) * .9f, items[i].y - sinf(a) * .9f, items[i].x, items[i].y)) break; }
+                P.x = items[i].x - cosf(a) * .9f; P.y = items[i].y - sinf(a) * .9f; P.yaw = a; P.pitch = -.35f; started = FALSE; items[i].t = 0; for (int k = 0; k < 14; k++) fire(me, P.x, P.y, 0, a + rr(-.45f, .45f), k ? rr(-.9f, .1f) : ((items[i].kind >= 10 ? .33f : .21f) - EYE) / .9f, k % 4);
+                for (int k = 0; k < 14; k++) update_fx(1 / 60.f);
+                g_snprintf(nm, sizeof nm, "loch_%d_nah", m); P.hitmark = 0; shot(dir, nm, 1280, 720); started = TRUE; }
+            gpu = FALSE; if (gl) CHECK(f[0] > 3000 && fabs(f[1] / f[0] - 1) < .25, "%s: Löcher sind mit Prozessor und Grafikkarte gleich stark zu sehen (%.0f und %.0f)", N, f[0], f[1]); }
+        if (m == NMAP - 1) { klein = TRUE; cfg_map = MAP_HALL; started = TRUE; new_game(); }
     }
     if (PART("tempo")) {
     new_game(); E.state = ST_COMBAT;
