@@ -3,13 +3,13 @@
 __asm__(".section .rodata\nshaders:\n.incbin \"shaders.glsl\"\nshaders_end:\n.byte 0\n.previous\n");
 extern const char shaders_src[] __asm__("shaders");
 enum { G_HALL, G_MESH, G_PRIM, G_SCENE, G_SKY, G_GROUND, G_PART, G_GLOW, G_SELECT, G_FINAL, NPROG };
-enum { T_TEX, T_LEAF, T_DECAL, T_LIGHT, T_MIX, T_SHADE, T_SKY, NTEX };
+enum { T_TEX, T_LEAF, T_LABEL, T_DECAL, T_LIGHT, T_MIX, T_SHADE, T_SKY, NTEX };
 typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[32][4], lampc[32][4], map[4]; } GGlob;
 static struct {
     GLuint prog[NPROG], tex[NTEX], ubo, vmesh, vscene, vhall, vprim, vspot, vnone, bmesh, imesh, binst, bhall, bprim, bspot;
     GLuint fbo, rcol, rdep, rfbo, rtex, ofbo, otex; int w, h, smp, ow, oh, nhall, maxsmp, map; guint8 up[NT], leaves;
     GLint base[NMESH], first[NMESH], nsol[NMESH], ncard[NMESH], ifirst[NMESH], icount[NMESH], nearest;
-    struct { GLint M, N, ro, F, sh, team, eye, L, hurt, fog, ts, a2c, out, wind, bend; } u[NPROG];
+    struct { GLint M, N, ro, F, sh, team, eye, L, hurt, fog, nd, du, dv, dn, ts, a2c, out, wind, bend; } u[NPROG];
 } g;
 static char gpu_name[128], gpu_why[256];
 
@@ -26,7 +26,7 @@ static GLuint gl_shader(GLenum type, const char *const *part, int n) {
 }
 static gboolean gl_programs(void) {
     static const struct { const char *vs, *fs; } P_[NPROG] = {{"hall_vs", "hall_fs"}, {"mesh_vs", "mesh_fs"}, {"prim_vs", "prim_fs"}, {"scene_vs", "scene_fs"}, {"full_vs", "sky_fs"}, {"ground_vs", "ground_fs"}, {"spot_vs", "part_fs"}, {"spot_vs", "glow_fs"}, {"full_vs", "select_fs"}, {"full_vs", "final_fs"}};
-    static const char *TN[NTEX] = {"uTex", "uLeaf", "uDecal", "uLight", "uMix", "uShade", "uSky"};
+    static const char *TN[NTEX] = {"uTex", "uLeaf", "uLabel", "uDecal", "uLight", "uMix", "uShade", "uSky"};
     for (int i = 0; i < NPROG; i++) {
         const char *v[] = {"common", P_[i].vs}, *f[] = {"common", "tex", "metal", "skyfn", P_[i].fs}; GLuint a = gl_shader(GL_VERTEX_SHADER, v, 2), b = a ? gl_shader(GL_FRAGMENT_SHADER, f, 5) : 0; if (!b) return FALSE;
         GLuint p = g.prog[i] = glCreateProgram(); glAttachShader(p, a); glAttachShader(p, b); glLinkProgram(p); glDeleteShader(a); glDeleteShader(b); GLint ok; glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -35,7 +35,7 @@ static gboolean gl_programs(void) {
         glUseProgram(p); for (int t = 0; t < NTEX; t++) { GLint l = glGetUniformLocation(p, TN[t]); if (l >= 0) glUniform1i(l, t); }
         GLint l = glGetUniformLocation(p, "uSrc"); if (l >= 0) glUniform1i(l, NTEX);
         #define UL(f, n) g.u[i].f = glGetUniformLocation(p, n)
-        UL(M, "uM"); UL(N, "uN"); UL(ro, "uRo"); UL(F, "uF"); UL(sh, "uScHor"); UL(team, "uTeam"); UL(eye, "uEye"); UL(L, "uL"); UL(hurt, "uHurt"); UL(fog, "uFogOn"); UL(ts, "uTs"); UL(a2c, "uA2C"); UL(out, "uOut"); UL(wind, "uWind"); UL(bend, "uBend");
+        UL(M, "uM"); UL(N, "uN"); UL(ro, "uRo"); UL(F, "uF"); UL(sh, "uScHor"); UL(team, "uTeam"); UL(eye, "uEye"); UL(L, "uL"); UL(hurt, "uHurt"); UL(fog, "uFogOn"); UL(nd, "uND"); UL(du, "uDu"); UL(dv, "uDv"); UL(dn, "uDn"); UL(ts, "uTs"); UL(a2c, "uA2C"); UL(out, "uOut"); UL(wind, "uWind"); UL(bend, "uBend");
         #undef UL
     }
     return TRUE;
@@ -87,6 +87,9 @@ static gboolean gl_init(void) {
     glGenTextures(NTEX, g.tex); glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     gl_bind(T_TEX, GL_TEXTURE_2D_ARRAY); for (int k = 0; k < MIPS; k++) glTexImage3D(GL_TEXTURE_2D_ARRAY, k, GL_RGBA8, TS >> k, TS >> k, NT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_REPEAT, 8); glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, MIPS - 1);
+    gl_bind(T_LABEL, GL_TEXTURE_2D_ARRAY); glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, LW, LH, NLAB, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+    for (int i = 0; i < NLAB; i++) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, LW, LH, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, lab[i][0]);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY); gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE, 8);
     gl_bind(T_DECAL, GL_TEXTURE_2D_ARRAY); glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R8, DS, DS, 2, 0, GL_RED, GL_UNSIGNED_BYTE, decal); glGenerateMipmap(GL_TEXTURE_2D_ARRAY); gl_param(GL_TEXTURE_2D_ARRAY, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE, 8);
     glGenBuffers(1, &g.ubo); glBindBuffer(GL_UNIFORM_BUFFER, g.ubo); glBufferData(GL_UNIFORM_BUFFER, sizeof(GGlob), NULL, GL_DYNAMIC_DRAW); gl_meshes(); glGenVertexArrays(1, &g.vnone);
     glGenVertexArrays(1, &g.vprim); glBindVertexArray(g.vprim); glGenBuffers(1, &g.bprim); glBindBuffer(GL_ARRAY_BUFFER, g.bprim); for (int i = 0; i < 3; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, i == 2 ? 4 : 3, GL_FLOAT, 0, 40, (void *)(gsize)(i * 12)); }
@@ -150,9 +153,10 @@ static void gl_world(void) {
 }
 static void gl_frame_uniforms(int p, const Frame *f) { glUniform3f(g.u[p].ro, f->ro.x, f->ro.y, f->ro.z); glUniform4f(g.u[p].F, f->fx, f->fy, f->rx, f->ry); glUniform2f(g.u[p].sh, SC, f->hor); glUniform3fv(g.u[p].L, 1, f->l); glUniform1f(g.u[p].hurt, f->hurt); }
 static void gl_mesh(int id, const Xf *m, const Frame *f, const float *team, const float *eye) {
-    float s2 = dot(m->x, m->x), sgn = dot(cross(m->x, m->y), m->z); V3 X = vmul(m->x, 1 / s2), Y = vmul(m->y, 1 / dot(m->y, m->y)), Z = vmul(m->z, 1 / dot(m->z, m->z));
+    static RCall k; float s2 = dot(m->x, m->x), sgn = dot(cross(m->x, m->y), m->z); set_decals(&k, id, m, sqrtf(s2), sgn > 0 ? 1 : -1); V3 X = vmul(m->x, 1 / s2), Y = vmul(m->y, 1 / dot(m->y, m->y)), Z = vmul(m->z, 1 / dot(m->z, m->z));
     const float M[16] = {m->x.x, m->x.y, m->x.z, 0, m->y.x, m->y.y, m->y.z, 0, m->z.x, m->z.y, m->z.z, 0, m->t.x, m->t.y, m->t.z, 1}, N[9] = {X.x, X.y, X.z, Y.x, Y.y, Y.z, Z.x, Z.y, Z.z};
-    glUseProgram(g.prog[G_MESH]); glBindVertexArray(g.vmesh); gl_frame_uniforms(G_MESH, f); glUniformMatrix4fv(g.u[G_MESH].M, 1, 0, M); glUniformMatrix3fv(g.u[G_MESH].N, 1, 0, N); glUniform3fv(g.u[G_MESH].team, 1, team); glUniform3fv(g.u[G_MESH].eye, 1, eye); glUniform1f(g.u[G_MESH].fog, OUTSIDE && !studio);
+    glUseProgram(g.prog[G_MESH]); glBindVertexArray(g.vmesh); gl_frame_uniforms(G_MESH, f); glUniformMatrix4fv(g.u[G_MESH].M, 1, 0, M); glUniformMatrix3fv(g.u[G_MESH].N, 1, 0, N); glUniform3fv(g.u[G_MESH].team, 1, team); glUniform3fv(g.u[G_MESH].eye, 1, eye); glUniform1f(g.u[G_MESH].fog, OUTSIDE && !studio); glUniform1i(g.u[G_MESH].nd, k.nd);
+    if (k.nd) { float u[12], v[12], n[12]; for (int i = 0; i < k.nd; i++) { const Decal *d = &k.d[i]; memcpy(u + i * 4, &d->u, 12); u[i * 4 + 3] = d->u0; memcpy(v + i * 4, &d->v, 12); v[i * 4 + 3] = d->v0; memcpy(n + i * 4, &d->n, 12); n[i * 4 + 3] = d->id; } glUniform4fv(g.u[G_MESH].du, k.nd, u); glUniform4fv(g.u[G_MESH].dv, k.nd, v); glUniform4fv(g.u[G_MESH].dn, k.nd, n); }
     glEnable(GL_CULL_FACE); glFrontFace(sgn > 0 ? GL_CW : GL_CCW); glDrawElementsBaseVertex(GL_TRIANGLES, mesh[id].ni, GL_UNSIGNED_INT, (void *)(gsize)(g.first[id] * 4), g.base[id]); glDisable(GL_CULL_FACE);
 }
 static void gl_prims(const Prim *ps, int n, const Frame *f) {       // Quader, Kapseln und Kugeln als Dreiecke

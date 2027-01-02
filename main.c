@@ -1446,7 +1446,8 @@ static void update(float dt) {
  * Der Server entscheidet über Treffer, Leben, Gegenstände, KI und Punkte; Clients bewegen sich selbst.
  * Rahmen: u16 Länge (Typ + Nutzdaten), u8 Typ, Nutzdaten fester Größe. Alles Empfangene wird geprüft. */
 #define PORT_BASE 45454
-#define NPORTS 4
+#define PORT_MIN 1024                                               // darunter nur mit Root-Rechten
+#define PORT_MAX 65535
 #define PROTO 9
 #define MAGIC 0x4E484F4Au
 enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
@@ -1462,7 +1463,8 @@ typedef struct { guint32 magic; guint16 ver; guint8 reply, players, max, bots, t
 typedef struct { int fd, id; gboolean dead, connecting; guint8 in[8192]; int inl; GByteArray *out; gint64 since, last; } Conn;
 #define NCONN (MAXP + 4)
 static Conn conns[NCONN], up;                                       // up = Verbindung zum fremden Server
-static int lfd = -1, dfd = -1, qfd = -1, port_base = PORT_BASE, my_port;
+static int lfd = -1, dfd = -1, port_base = PORT_BASE, my_port;      // port_base: eingestellter Port, my_port: derselbe, solange er offen ist, sonst 0
+static guint32 bind_ip;                                             // 0 = alle Adressen; Tests geben jeder Instanz eine eigene (127.0.0.x)
 static guint32 inst; static char my_addr[64], net_msg[128];
 static guint32 bcast[12]; static int nbcast;
 typedef struct { guint32 inst, ip; int port, players, max, bots; gboolean teams; char name[NAMELEN]; gint64 seen; } Found;
@@ -1656,7 +1658,7 @@ static void conn_read(Conn *c) {
 }
 static void net_interfaces(void) {
     struct ifaddrs *l, *i; nbcast = 0; my_addr[0] = 0;
-    bcast[nbcast++] = htonl(INADDR_LOOPBACK);
+    if (bind_ip) { inet_ntop(AF_INET, &bind_ip, my_addr, sizeof my_addr); for (int k = 2; k < 5; k++) bcast[nbcast++] = htonl(0x7F000000 + k); return; }
     if (getifaddrs(&l)) return;
     for (i = l; i; i = i->ifa_next) {
         if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_RUNNING) || i->ifa_flags & IFF_LOOPBACK) continue;
@@ -1666,19 +1668,24 @@ static void net_interfaces(void) {
     }
     freeifaddrs(l);
 }
+static void net_listen(void) {                                     // genau der eingestellte Port: TCP für das Spiel, UDP für die Suche
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port_base), .sin_addr.s_addr = bind_ip}; int one = 1;
+    lfd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); dfd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); setsockopt(dfd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+    if (!bind(lfd, (void *)&a, sizeof a) && !listen(lfd, 8) && !bind(dfd, (void *)&a, sizeof a)) { my_port = port_base; return; }
+    close(lfd); close(dfd); lfd = dfd = -1; my_port = 0; g_printerr("LAN-Spiel nicht möglich: Port %d ist belegt.\n", port_base);
+}
+static char port_txt[NAMELEN] = G_STRINGIFY(PORT_BASE);             // Eingabefeld in den Einstellungen
+static void set_port(int p) {                                       // gilt sofort, bestehende Verbindungen laufen weiter
+    g_snprintf(port_txt, sizeof port_txt, "%d", p); if (p == port_base && my_port) return;
+    port_base = p; memset(found, 0, sizeof found); if (!inst) return;      // vor net_init() nur merken
+    if (lfd >= 0) { close(lfd); close(dfd); lfd = dfd = -1; }
+    net_listen();
+}
 static void net_init(void) {
     for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
     up.fd = -1; inst = g_random_int() | 1; clean_name(pname[0], cfg_name); prob[0] = cfg_rob; net_interfaces();
-    for (int k = 0; k < NPORTS && !my_port; k++) {
-        struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port_base + k), .sin_addr.s_addr = htonl(INADDR_ANY)}; int one = 1;
-        lfd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); dfd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (!bind(lfd, (void *)&a, sizeof a) && !listen(lfd, 8) && !bind(dfd, (void *)&a, sizeof a)) my_port = port_base + k;
-        else { close(lfd); close(dfd); lfd = dfd = -1; }
-    }
-    if (!my_port) g_printerr("LAN-Server konnte nicht starten: Ports %d–%d sind belegt.\n", port_base, port_base + NPORTS - 1);
-    qfd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); int one = 1;
-    if (qfd >= 0) setsockopt(qfd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+    net_listen();
 }
 static void net_connect(guint32 ip, int port) {
     if (client || up.fd >= 0) leave_server(NULL);
@@ -1694,39 +1701,38 @@ static void net_connect(guint32 ip, int port) {
 }
 static void net_connect_text(void) {                                // "IP" oder "IP:Port"
     char b[NAMELEN + 8]; g_strlcpy(b, cfg_ip, sizeof b); g_strstrip(b);
-    int port = PORT_BASE; char *c = strchr(b, ':'); struct in_addr a;
+    int port = port_base; char *c = strchr(b, ':'); struct in_addr a;
     if (c) { *c = 0; port = atoi(c + 1); }
     if (inet_pton(AF_INET, b, &a) != 1 || port < 1 || port > 65535) { g_strlcpy(net_msg, "Bitte eine IP-Adresse eingeben, z. B. 192.168.1.20", sizeof net_msg); return; }
+    if (port != port_base) { g_snprintf(net_msg, sizeof net_msg, "Eingestellt ist Port %d, nicht %d (Einstellungen → Netzwerk)", port_base, port); return; }
     net_connect(a.s_addr, port);
 }
 static void net_search(void) {
     static gint64 next; gint64 t = g_get_monotonic_time();
-    if (t < next || qfd < 0) return;
+    if (t < next || dfd < 0) return;
     next = t + G_USEC_PER_SEC; net_interfaces();
     Disc q = {.magic = MAGIC, .ver = PROTO, .inst = inst};
-    for (int i = 0; i < nbcast; i++) for (int k = 0; k < NPORTS; k++) {
-        struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port_base + k), .sin_addr.s_addr = bcast[i]};
-        sendto(qfd, &q, sizeof q, 0, (void *)&a, sizeof a);
+    for (int i = 0; i < nbcast; i++) {
+        struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port_base), .sin_addr.s_addr = bcast[i]};
+        sendto(dfd, &q, sizeof q, 0, (void *)&a, sizeof a);
     }
 }
-static void net_discovery(void) {
+static void net_discovery(void) {                                  // Anfragen beantworten und Antworten sammeln, beides auf demselben Port
     Disc q; struct sockaddr_in a; socklen_t al = sizeof a; gint64 t = g_get_monotonic_time();
-    for (int i = 0; dfd >= 0 && i < 32; i++, al = sizeof a) {
+    for (int i = 0; dfd >= 0 && i < 64; i++, al = sizeof a) {
         ssize_t n = recvfrom(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, &al);
         if (n < 0) break;
-        if (n != sizeof q || q.magic != MAGIC || q.reply || q.inst == inst || client || up.fd >= 0 || seats() < 2) continue;      // ohne Netzwerk-Platz nicht in der Suche auftauchen
-        q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = 1 + nclients(), .max = seats(), .bots = slot_count(live, SL_KI), .teams = slot_teams(live), .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
-        sendto(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, al);
-    }
-    for (int i = 0; qfd >= 0 && i < 32; i++, al = sizeof a) {
-        ssize_t n = recvfrom(qfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, &al);
-        if (n < 0) break;
-        if (n != sizeof q || q.magic != MAGIC || !q.reply || q.ver != PROTO || q.inst == inst || !q.port) continue;
+        if (n != sizeof q || q.magic != MAGIC || q.inst == inst) continue;
+        if (!q.reply) {
+            if (client || up.fd >= 0 || seats() < 2) continue;      // ohne Netzwerk-Platz nicht in der Suche auftauchen
+            q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = 1 + nclients(), .max = seats(), .bots = slot_count(live, SL_KI), .teams = slot_teams(live), .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
+            sendto(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, al); continue;
+        }
+        if (q.ver != PROTO || q.port != port_base) continue;
         Found *f = NULL;
         for (int k = 0; k < 4 && !f; k++) if (found[k].seen && found[k].inst == q.inst) f = &found[k];
         for (int k = 0; k < 4 && !f; k++) if (!found[k].seen) f = &found[k];
         if (!f) continue;
-        if (f->seen && a.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) { f->seen = t; f->players = q.players; f->max = q.max; f->bots = q.bots; f->teams = q.teams; continue; }
         *f = (Found){.inst = q.inst, .ip = a.sin_addr.s_addr, .port = q.port, .players = MIN(q.players, MAXP), .max = MIN(q.max, MAXP), .bots = MIN(q.bots, MAXBOT), .teams = !!q.teams, .seen = t}; clean_name(f->name, q.name);
     }
     for (int k = 0; k < 4; k++) if (found[k].seen && t - found[k].seen > 4 * G_USEC_PER_SEC) found[k].seen = 0;
@@ -1962,7 +1968,7 @@ static Mat material(int t, float fu, float fv) {
     return (Mat){h, r, g, b, e};
 }
 static gboolean no_tex;
-static void load_models(void);
+static void load_models(void), load_labels(void);
 static void make_texture(int t) {
     Mat *m = g_new(Mat, TS * TS);
     {
@@ -2074,7 +2080,7 @@ static void make_light(void) {                                       // Lichtkar
     }
 }
 static void make_world(void) {
-    int first = cur_map; make_decals(); load_models(); set_grid(MAP_HALL); make_light();
+    int first = cur_map; make_decals(); load_models(); load_labels(); set_grid(MAP_HALL); make_light();
     set_map(first);
 }
 static void light_out(float x, float y, float *o);
@@ -2289,6 +2295,8 @@ static void draw_prims(const Prim *ps, int n, const Frame *f) {
 /* ---------------------------------------------------------- 3D-Modelle
  * In Blender gebaut (models/build_models.py) und hier fest eingebettet. */
 __asm__(".section .rodata\n.balign 16\nmodels_bin:\n.incbin \"models/models.bin\"\nmodels_end:\n.byte 0\n.previous\n");
+__asm__(".section .rodata\nlabels_png:\n.incbin \"models/labels.png\"\nlabels_end:\n.byte 0\n.previous\n");
+extern const guint8 labels_png[] __asm__("labels_png"), labels_end[] __asm__("labels_end");
 extern const guint8 models_bin[] __asm__("models_bin"), models_end[] __asm__("models_end");
 enum { M_RIFLE, M_RIFLE_MAG, M_PISTOL_, M_PISTOL_MAG, M_PISTOL_MOVE, M_SMG_, M_SMG_MAG, M_SHOTGUN_, M_SHOTGUN_MOVE, M_SNIPER_, M_SNIPER_MAG, M_SNIPER_MOVE,
        M_NADE, M_C4, M_HAND_R, M_HAND_L, NBASE, NNAT = NBASE + NROB * 9,
@@ -2308,7 +2316,8 @@ static Mesh mesh[NMESH];
 typedef struct { V3 x, y, z, t; } Xf;                               // Spalten der Matrix und Verschiebung
 typedef struct { float x, y, iz, n[3], p[3], c[3], ao; } RVert;
 typedef struct { int v[3], call; short y0, y1; guint8 mat, lod; } RTri;
-typedef struct { Frame f; float sc, ts; V3 sun; float tint, ox, fogk, fogc[3]; guint8 house, moss; } RCall;
+typedef struct { V3 u, v, n; float u0, v0, tex; int id; } Decal;       // u, v: Modellpunkt -> Bildkoordinate 0..1, n: Blickrichtung im Zeichenrahmen
+typedef struct { Frame f; float sc, ts; int nd; Decal d[3]; V3 sun; float tint, ox, fogk, fogc[3]; guint8 house, moss; } RCall;
 static V3 card_sun; static float card_tint;                         // Licht für Blattkarten, wird je Eckpunkt berechnet
 static RVert *rv; static RTri *rt; static RCall rc_[2048]; static int nrv, nrt, nrc, caprv, caprt;
 
@@ -2324,6 +2333,27 @@ static void load_models(void) {
     }
     }
     for (int i = 0; i < NMESH; i++) if (!mesh[i].nv) g_error("Modell %s fehlt in models.bin oder nature.bin", mn[i]);
+}
+/* Aufgedruckte Schrift (models/build_labels.py), wird beim Zeichnen auf das Modell projiziert */
+enum { A_FREDFLIX, A_KNUDDELS, NLAB, LW = 1024, LH = 320, LMIPS = 7 };          // jedes Bild LW × LH, in labels.png untereinander
+enum { F_FRONT, F_BACK, F_RIGHT, F_LEFT };
+static guint32 *lab[NLAB][LMIPS];
+static const struct { int rob, limb, id, face; float x, y, z, hw, rot; } LAB[] = {        // Mitte, halbe Breite, Drehung in Grad
+    {RO_FRED, L_TORSO, A_FREDFLIX, F_BACK, 0, 0, .364f, .068f, 0}, {RO_FRED, L_THIGH, A_KNUDDELS, F_RIGHT, .002f, 0, -.0905f, .073f, 90}, {RO_FRED, L_THIGH, A_KNUDDELS, F_FRONT, 0, 0, -.0945f, .073f, 90}};
+static cairo_status_t png_mem(void *c, unsigned char *d, unsigned n) { const guint8 **p = c; if (n > (gsize)(labels_end - *p)) return CAIRO_STATUS_READ_ERROR; memcpy(d, *p, n); *p += n; return CAIRO_STATUS_SUCCESS; }
+static void load_labels(void) {
+    const guint8 *p = labels_png; cairo_surface_t *q = cairo_image_surface_create_from_png_stream(png_mem, &p);
+    if (cairo_surface_status(q) || cairo_image_surface_get_width(q) != LW || cairo_image_surface_get_height(q) != NLAB * LH || cairo_image_surface_get_format(q) != CAIRO_FORMAT_ARGB32) g_error("labels.png ist unbrauchbar");
+    int st = cairo_image_surface_get_stride(q) / 4; const guint32 *d = (const guint32 *)cairo_image_surface_get_data(q);
+    for (int i = 0; i < NLAB; i++) for (int m = 0; m < LMIPS; m++) {
+        int w = LW >> m, h = LH >> m; guint32 *o = lab[i][m] = g_new(guint32, w * h), *a = m ? lab[i][m - 1] : NULL;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            if (!m) { o[y * w + x] = d[(i * LH + y) * st + x]; continue; }
+            guint32 v = 0; for (int c = 0; c < 32; c += 8) { int t = 2; for (int k = 0; k < 4; k++) t += a[(y * 2 + (k >> 1)) * w * 2 + x * 2 + (k & 1)] >> c & 255; v |= (guint32)(t / 4) << c; }
+            o[y * w + x] = v;
+        }
+    }
+    cairo_surface_destroy(q);
 }
 /* ---------------------------------------------------------- Außenwelt
  * Himmel und ferne Landschaft als Rundbild, Boden aus gemischten Schichten, Schatten der Kulisse vorausberechnet */
@@ -2412,7 +2442,6 @@ static inline guint32 sky_at(float u, float el) {                   // u: Azimut
     float v = el / (el + .9f) * SKH - .5f; int a = (int)(u * 256) & (SKW * 256 - 1), b = clampf(v, 0, SKH - 1.01f) * 256, x = a >> 8, y = b >> 8, x1 = (x + 1) & (SKW - 1); const guint32 *p = sky + y * SKW, *q = p + SKW;
     return lerp4(p[x], p[x1], q[x], q[x1], a & 255, b & 255);
 }
-static cairo_status_t png_mem(void *c, unsigned char *d, unsigned n) { const guint8 **p = c; if (n > (gsize)(leaves_end - *p)) return CAIRO_STATUS_READ_ERROR; memcpy(d, *p, n); *p += n; return CAIRO_STATUS_SUCCESS; }
 static void load_nature(void) {
     const guint8 *p = leaves_png; cairo_surface_t *q = cairo_image_surface_create_from_png_stream(png_mem, &p); int st = cairo_image_surface_get_stride(q) / 4;
     if (cairo_surface_status(q) || cairo_image_surface_get_width(q) != 2048 || cairo_image_surface_get_height(q) != 512 || cairo_image_surface_get_format(q) != CAIRO_FORMAT_ARGB32) g_error("leaves.png ist unbrauchbar");
@@ -2583,6 +2612,17 @@ static void light_out(float x, float y, float *o) {
 static inline V3 vadd(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
 static inline V3 xf_dir(const Xf *m, V3 p) { return vadd(vadd(vmul(m->x, p.x), vmul(m->y, p.y)), vmul(m->z, p.z)); }
 static inline V3 xf_pt(const Xf *m, V3 p) { return vadd(xf_dir(m, p), m->t); }
+/* Schrift eines Körperteils vorbereiten; gespiegelte linke Glieder bekommen lesbare statt spiegelverkehrte Schrift */
+static void set_decals(RCall *k, int id, const Xf *m, float scale, float sgn) {
+    k->nd = 0; if (id < NBASE || id >= NNAT) return;
+    static const V3 N[4] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}}, R[4] = {{0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}};
+    float sz = sqrtf(dot(m->z, m->z)) / scale;                      // gestreckte Glieder sollen die Schrift nicht verzerren
+    for (guint i = 0; i < G_N_ELEMENTS(LAB) && k->nd < 3; i++) if (id == LIMB(LAB[i].rob, LAB[i].limb)) {
+        Decal *d = &k->d[k->nd++]; float a = LAB[i].rot * PI / 180, c = cosf(a), n = sinf(a), w = .5f / LAB[i].hw, h = w * LW / LH; V3 r = vmul(R[LAB[i].face], sgn), o = v3(LAB[i].x, LAB[i].y, LAB[i].z);
+        d->u = vmul(v3(r.x * c, r.y * c, n * sz), w); d->v = vmul(v3(r.x * n, r.y * n, -c * sz), h); d->u0 = .5f - dot(d->u, o); d->v0 = .5f - dot(d->v, o);
+        d->n = norm(xf_dir(m, N[LAB[i].face])); d->tex = LW * w / scale; d->id = LAB[i].id;
+    }
+}
 static Xf xf_at(V3 t, float k) { return (Xf){v3(k, 0, 0), v3(0, k, 0), v3(0, 0, k), t}; }
 static Xf xf_shift(Xf m, V3 o) { m.t = xf_pt(&m, o); return m; }
 static Xf xf_mul(const Xf *a, const Xf *b) { return (Xf){xf_dir(a, b->x), xf_dir(a, b->y), xf_dir(a, b->z), xf_pt(a, b->t)}; }
@@ -2609,7 +2649,7 @@ static void draw_mesh(int id, const Xf *m, const Frame *f, const float *team, co
     if (nrt + q->ni + 64 > caprt) rt = g_renew(RTri, rt, caprt = (nrt + q->ni) * 2 + 4096);
     float scale = sqrtf(dot(m->x, m->x)), sgn = dot(cross(m->x, m->y), m->z) > 0 ? 1 : -1; V3 nz = vmul(m->z, 1 / dot(m->z, m->z)), nx = vmul(m->x, 1 / (scale * scale)), ny = vmul(m->y, 1 / dot(m->y, m->y));
     static float *dep; static int capd; if (q->nv > capd) dep = g_renew(float, dep, capd = q->nv);
-    int base = nrv, call = nrc; RCall *rc = &rc_[nrc++]; rc->f = *f; rc->sc = SC; rc->ts = 3 / scale;
+    int base = nrv, call = nrc; RCall *rc = &rc_[nrc++]; rc->f = *f; rc->sc = SC; rc->ts = 3 / scale; set_decals(rc, id, m, scale, sgn);
     const float near = .006f;
     #define PROJ(o, D, Sd, Z) do { (o)->iz = 1 / (D); (o)->x = W * .5f + (Sd) * (o)->iz * SC; (o)->y = f->hor - (Z) * (o)->iz * SC; } while (0)
     for (int i = 0; i < q->nv; i++) {
@@ -2668,11 +2708,21 @@ static inline guint32 shade_mesh(const RCall *k, int mat, const float *a, int x,
         else { u = ax > ay && ax > az ? a[4] * s * 2 : a[3] * s * 2; v = az >= ax && az >= ay ? a[4] * s * 2 : a[5] * s * 2; }
         dt = sample(M[mat].tex, lod(t / k->sc * TS * k->ts * .9f), u + 8, v + 8).g / 128.f; dt = 1 + (dt - 1) * rough;
     }
-    float cr = a[6], cg = a[7], cb = a[8];
+    float cr = a[6], cg = a[7], cb = a[8], gr = 0, gg = 0, gb = 0;             // g: Eigenleuchten der Farbe
+    for (int i = 0; i < k->nd; i++) {                               // aufgedruckte Schrift
+        const Decal *d = &k->d[i]; float fc = dot(n, d->n); if (fc < .2f) continue;
+        V3 p = v3(a[3], a[4], a[5]); float u = dot(d->u, p) + d->u0, v = dot(d->v, p) + d->v0; if (u <= 0 || v <= 0 || u >= 1 || v >= 1) continue;
+        float px = t / k->sc * d->tex; int l = 0; while (l < LMIPS - 1 && px > 1.4f) { px *= .5f; l++; }
+        int w = LW >> l, h = LH >> l; float X = clampf(u * w - .5f, 0, w - 1.001f), Y = clampf(v * h - .5f, 0, h - 1.001f); int xi = X, yi = Y; float fx = X - xi, fy = Y - yi, q[4];
+        const guint32 *e = lab[d->id][l] + yi * w + xi;
+        for (int c_ = 0; c_ < 4; c_++) { int sh = c_ * 8; q[c_] = ((e[0] >> sh & 255) * (1 - fx) + (e[1] >> sh & 255) * fx) * (1 - fy) + ((e[w] >> sh & 255) * (1 - fx) + (e[w + 1] >> sh & 255) * fx) * fy; }
+        float al = fminf(1, (fc - .2f) * 5), ia = 1 - q[3] / 255 * al; cr = cr * ia + q[2] * al * 1.12f; cg = cg * ia + q[1] * al * 1.12f; cb = cb * ia + q[0] * al * 1.12f; gr = gr * ia + q[2] * al; gg = gg * ia + q[1] * al; gb = gb * ia + q[0] * al;
+    }
     float df = (.3f + .38f * nv + .4f * fmaxf(0, n.z) + .12f * fmaxf(0, -n.y)) * M[mat].d * ao * dt, fr = 1 - nv; fr *= fr; fr *= fr;
     float up = clampf((rz + .15f) * 1.4f, 0, 1), env = (.1f + .9f * up * up) * (M[mat].e + fr * (M[mat].e + .05f)) * ao * dt, hl = fmaxf(0, rx * .22f - ry * .3f + rz * .93f); hl *= hl; hl *= hl; hl *= hl; hl *= hl; hl *= hl;
     float sp = (hl * M[mat].s * dt * ao + (M[mat].metal ? 0 : env)) * 200, me = M[mat].metal ? env * 1.5f : 0;
-    return pack((cr * (df + me) + sp) * f->l[0] + hu, (cg * (df + me) + sp) * f->l[1] + hu * .8f, (cb * (df + me) + sp) * f->l[2] + hu * .8f);
+    gr *= .34f; gg *= .34f; gb *= .34f;
+    return pack((cr * (df + me) + sp) * f->l[0] + hu + gr, (cg * (df + me) + sp) * f->l[1] + hu * .8f + gg, gb + (cb * (df + me) + sp) * f->l[2] + hu * .8f);
 }
 static inline gboolean shade_nature(const RCall *k, int mat, const float *a, float t, int lv, guint32 *o);
 static inline guint32 foggy(float r, float g, float b, float t);
@@ -3250,9 +3300,9 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
     cairo_set_source_rgba(c, r, g, b, a); cairo_move_to(c, x, y); cairo_show_text(c, t);
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
-#define NTAB 4                                                      // Reiter: Audio, Grafik, Tasten-Steuerung, Maus
+#define NTAB 5                                                      // Reiter: Audio, Grafik, Tasten-Steuerung, Maus, Netzwerk
 enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, M_START, M_ROBOT, R_ROB, R_AA, R_MAP, R_GPU, M_HOSTP, M_HEND,
-    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL, R_SMODE, M_STEST };
+    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL, R_SMODE, M_STEST, R_PORT };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
 static Hit hits[48]; static int nhits, sel = M_PLAY, drag, edit;
 static int tab, grab;                                               // tab: Reiter der Einstellungen, grab: Aktion + 1, die auf ihre neue Taste wartet
@@ -3316,7 +3366,7 @@ static void cfg_save(void) {
     g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps); g_key_file_set_boolean(k, "Grafik", "gpu", cfg_gpu);
     g_key_file_set_integer(k, "Spiel", "schwierigkeit", client ? home_diff : diff);
     g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
-    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip);
+    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_integer(k, "LAN", "port", port_base);
     { int v[3][MAXP]; for (int i = 0; i < MAXP; i++) { v[0][i] = slot[i].kind; v[1][i] = slot[i].fig; v[2][i] = slot[i].team; }
       g_key_file_set_integer_list(k, "Plaetze", "typ", v[0], MAXP); g_key_file_set_integer_list(k, "Plaetze", "figur", v[1], MAXP); g_key_file_set_integer_list(k, "Plaetze", "team", v[2], MAXP); }
     g_key_file_set_integer(k, "Maus", "geschwindigkeit", cfg_mouse);
@@ -3360,6 +3410,7 @@ static void cfg_load(void) {
         char *t = g_key_file_get_string(k, "LAN", "name", NULL), z[NAMELEN] = "";
         if (t) { g_strlcpy(z, t, NAMELEN); clean_name(cfg_name, z); g_free(t); }
         if ((t = g_key_file_get_string(k, "LAN", "ip", NULL))) { g_strlcpy(cfg_ip, t, NAMELEN); g_free(t); }
+        set_port(cfg_int(k, "LAN", "port", port_base, PORT_MIN, PORT_MAX));
         diff = cfg_int(k, "Spiel", "schwierigkeit", diff, 0, 2);
         cfg_rob = cfg_int(k, "Spiel", "roboter", cfg_rob, 0, NROB - 1); cfg_map = cfg_int(k, "Spiel", "karte", cfg_map, 0, NMAP); if (cfg_map < NMAP && !client) cur_map = cfg_map; prob[0] = cfg_rob;
     }
@@ -3405,10 +3456,12 @@ static void change(int id, int dir) {
     case R_GPU: cfg_gpu = !cfg_gpu; break;
     }
 }
+static gboolean port_bad;                                           // letzte Eingabe war kein erlaubter Port
 static void cfg_reset(void) {                                       // nur der offene Reiter
     if (tab == 0) { set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; cfg_smode = SM_AUTO; for (int i = 0; i < NVOL; i++) cfg_snd[i] = 100; g_mutex_unlock(&amx); return; }
     if (tab == 2) { keys_reset(); return; }
     if (tab == 3) { cfg_mouse = 100; return; }
+    if (tab == 4) { set_port(PORT_BASE); port_bad = FALSE; return; }
     cfg_res = 3; cfg_tex = 0; cfg_fov = 90; cfg_bri = 100; cfg_aa = 1; cfg_fps = FALSE; cfg_gpu = TRUE;
     if (fullscreen) { fullscreen = FALSE; apply_fullscreen(); }
 }
@@ -3434,7 +3487,7 @@ static void row_value(int id, char *b, int n) {
     }
 }
 static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || id == M_STEST || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
-static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : NULL; }
+static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : id == R_PORT ? port_txt : NULL; }
 static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, float w, float h, float u) {
     gboolean s = sel == id, btn = is_btn(id);
     float x = cx - w / 2, ty = y + h * .5f + 6.5f * u, fs = 18 * u, vw = w * .5f, vx = x + w - vw;
@@ -3447,7 +3500,7 @@ static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, f
         cairo_rectangle(c, vx, y + 6 * u, vw - 8 * u, h - 12 * u); cairo_set_source_rgba(c, 0, 0, 0, .55); cairo_fill_preserve(c);
         cairo_set_source_rgba(c, .3, .95, 1, on ? 1 : .25); cairo_set_line_width(c, 1.5f * u); cairo_stroke(c);
         g_snprintf(b, sizeof b, "%s%s", field_of(id), on && g_get_monotonic_time() / 500000 % 2 ? "|" : "");
-        if (!b[0] && !on) text(c, vx + 10 * u, ty, 15 * u, 0, "z. B. 192.168.1.20", .5, .55, .6, 1); else text(c, vx + 10 * u, ty, fs, 0, b, 1, .85, .4, 1);
+        if (!b[0] && !on && id == R_IP) text(c, vx + 10 * u, ty, 15 * u, 0, "z. B. 192.168.1.20", .5, .55, .6, 1); else text(c, vx + 10 * u, ty, fs, 0, b, 1, .85, .4, 1);
     }
     else {
         char b[48]; int mn, mx, st, *v = slider(id, &mn, &mx, &st);
@@ -3516,7 +3569,7 @@ static void draw_setup(cairo_t *c, float cx, float u) {             // Seite „
     text(c, mid, 510 * u, 13 * u, .5, slot_teams(slot) ? "Wer im selben Team ist, kann sich nicht verletzen und sammelt gemeinsam Punkte." : "Ohne Team kämpft jeder gegen jeden.", .65, .74, .82, 1);
     if (!ok) g_strlcpy(b, slot_count(slot, SL_OFF) == MAXP - 1 ? "Es fehlt ein Gegner: Stell einen Platz auf KI-Gegner oder Netzwerk." : "Alle sind in deinem Team. Gib jemandem ein anderes Team.", sizeof b);
     else if (neu) g_strlcpy(b, "Die Änderungen gelten ab der neuen Runde.", sizeof b);
-    else if (slot_count(slot, SL_LAN) > 1) { if (my_port) g_snprintf(b, sizeof b, "Mitspieler finden dich unter „LAN-Spiel“ oder mit %s:%d", my_addr[0] ? my_addr : "127.0.0.1", my_port); else g_strlcpy(b, "Dein Server konnte nicht starten (Ports belegt).", sizeof b); }
+    else if (slot_count(slot, SL_LAN) > 1) { if (my_port) g_snprintf(b, sizeof b, "Mitspieler finden dich unter „LAN-Spiel“ oder mit %s:%d", my_addr[0] ? my_addr : "127.0.0.1", my_port); else g_strlcpy(b, "Dein Server konnte nicht starten (Port belegt).", sizeof b); }
     else b[0] = 0;
     const gboolean gut = ok && (neu || my_port || slot_count(slot, SL_LAN) < 2);
     text(c, mid, 532 * u, 13.5f * u, .5, b, gut ? .5 : 1, gut ? 1 : .5, gut ? .6 : .35, 1);
@@ -3532,7 +3585,7 @@ static void draw_setup(cairo_t *c, float cx, float u) {             // Seite „
     row_value(R_MAP, b, sizeof b); text(c, fx, my + G->h * ms + 24 * u, 14 * u, .5, b, 1, .85, .4, 1);
 }
 static void draw_settings(cairo_t *c, float cx, float u) {          // Rand bleibt hell, damit man die Wirkung sofort sieht
-    static const char *TN[] = {"Audio", "Grafik", "Tasten-Steuerung", "Maus"}; static const float TX[NTAB + 1] = {0, 122, 244, 460, 582}; float y = 176 * u; char b[96];
+    static const char *TN[] = {"Audio", "Grafik", "Tasten-Steuerung", "Maus", "Netzwerk"}; static const float TX[NTAB + 1] = {0, 96, 196, 376, 464, 582}; float y = 176 * u; char b[96];
     cairo_set_source_rgba(c, 0, .02, .05, .82); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 640 * u); cairo_fill(c);
     text(c, cx, 82 * u, 38 * u, .5, "EINSTELLUNGEN", .4, .95, 1, 1);
     for (int i = 0; i < NTAB; i++) {
@@ -3553,6 +3606,14 @@ static void draw_settings(cairo_t *c, float cx, float u) {          // Rand blei
     }
     if (tab == 1) text(c, cx, y + 16 * u, 12.5f * u, .5, cfg_gpu && gpu_bad ? gpu_why : cfg_aa == 2 && !gpu ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
     if (tab == 3) { menu_row(c, R_MOUSE, "Mausgeschwindigkeit", cx, y, 580 * u, 40 * u, u); text(c, cx, y + 62 * u, 12.5f * u, .5, "100 % ist normal. Höher = schneller umsehen. Gilt auch im Zielfernrohr.", .55, .65, .72, 1); }
+    if (tab == 4) {
+        menu_row(c, R_PORT, "Port", cx, y, 580 * u, 40 * u, u);
+        if (port_bad) g_snprintf(b, sizeof b, "Bitte eine Zahl von %d bis %d eingeben.", PORT_MIN, PORT_MAX); else if (!my_port) g_snprintf(b, sizeof b, "Port %d ist belegt, bitte einen anderen wählen.", port_base);
+        else g_snprintf(b, sizeof b, "Dein Spiel nutzt nur Port %d (TCP und UDP).", my_port);
+        const gboolean gut = !port_bad && my_port; text(c, cx, y + 64 * u, 14 * u, .5, b, gut ? .5 : 1, gut ? 1 : .6, gut ? .6 : .35, 1);
+        static const char *PX[] = {"Enter übernimmt den Port, ein Neustart ist nicht nötig.", "Stellt bei allen Mitspielern denselben Port ein, sonst findet ihr euch nicht.", "Gib diesen Port in der Firewall frei, für TCP und UDP."};
+        for (int i = 0; i < 3; i++) text(c, cx, y + (94 + i * 20) * u, 12.5f * u, .5, PX[i], .55, .65, .72, 1);
+    }
     if (tab == 2) {
         for (int i = 0; i < NACT; i++) {
             const float x = cx + (i < 7 ? -290 : 3) * u, yy = y + i % 7 * 42 * u, kw = 287 * u, kh = 37 * u; const gboolean s = sel == M_KEY + i, g = grab == i + 1;
@@ -3582,7 +3643,7 @@ static void draw_menu(cairo_t *c, int w, int h) {
         text(c, cx, 82 * u, 38 * u, .5, "LAN-SPIEL", .4, .95, 1, 1);
         char l[160];
         if (client) g_snprintf(l, sizeof l, "Verbunden mit dem Server von %s", who_name(0));
-        else if (!my_port) g_snprintf(l, sizeof l, "Dein Server konnte nicht starten (Ports belegt)");
+        else if (!my_port) g_snprintf(l, sizeof l, "Port %d ist belegt, wähle unter „Einstellungen → Netzwerk“ einen anderen", port_base);
         else if (seats() < 2) g_strlcpy(l, "Zum Einladen brauchst du unter „Spielen“ einen Netzwerk-Platz", sizeof l);
         else g_snprintf(l, sizeof l, "Dein Server läuft:  %s:%d  ·  %d Mitspieler", my_addr[0] ? my_addr : "kein Netzwerk", my_port, nclients());
         text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
@@ -3645,9 +3706,11 @@ static void drag_to(int id, float x) {
     int mn, mx, st; if (!slider(id, &mn, &mx, &st)) return;
     for (int i = 0; i < nhits; i++) if (hits[i].id == id) set_slider(id, mn + clampf((x - hits[i].vx) / hits[i].vw, 0, 1) * (mx - mn) + .5f);
 }
+static void edit_done(void);
 static void menu_click(float x, float y) {
     Hit *q = hit_at(x, y); int mn, mx, st;
     if (!q || g_get_monotonic_time() < menu_lock) return;
+    if (edit && edit != q->id) edit_done();
     sel = q->id; edit = field_of(sel) ? sel : 0; grab = 0;
     if (edit) return;
     if (slider(sel, &mn, &mx, &st)) { if (x > q->vx - 12) { drag = sel; drag_to(sel, x); } }
@@ -3681,13 +3744,14 @@ static gboolean menu_key(guint k) {
 }
 static void edit_done(void) {
     if (edit == R_NAME) { clean_name(cfg_name, cfg_name); if (!client) { g_strlcpy(pname[0], cfg_name, NAMELEN); send_names(); } }
+    if (edit == R_PORT) { const int p = atoi(port_txt); port_bad = p < PORT_MIN || p > PORT_MAX; set_port(port_bad ? port_base : p); }
     edit = 0; cfg_save();
 }
 static void edit_insert(const char *t) {
     char *f = field_of(edit); int n = strlen(f);
     for (; *t; t = g_utf8_next_char(t)) {
         gunichar ch = g_utf8_get_char(t); int l = g_utf8_next_char(t) - t;
-        if (!g_unichar_isprint(ch) || n + l >= NAMELEN || (edit == R_IP && !strchr("0123456789.:", *t))) continue;
+        if (!g_unichar_isprint(ch) || n + l >= NAMELEN || (edit == R_IP && !strchr("0123456789.:", *t)) || (edit == R_PORT && (!g_ascii_isdigit(*t) || n >= 5))) continue;
         memcpy(f + n, t, l); n += l; f[n] = 0;
     }
 }
@@ -3900,7 +3964,7 @@ static void menu_action(int id) {
         hosting = started = FALSE; new_game(); sel = M_START; break;
     case M_CONN: if (client || up.fd >= 0) leave_server("Verbindung getrennt"); else net_connect_text(); break;
     case M_SRV: case M_SRV + 1: case M_SRV + 2: case M_SRV + 3: if (found[id - M_SRV].seen) net_connect(found[id - M_SRV].ip, found[id - M_SRV].port); break;
-    case M_SET: page = 1; sel = M_TAB + tab; key_msg[0] = 0; break;
+    case M_SET: page = 1; sel = M_TAB + tab; key_msg[0] = 0; port_bad = FALSE; break;
     case M_BACK: grab = 0;
         sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
     case M_STEST: stest = 0; stest_t = 0; break;
@@ -4037,11 +4101,12 @@ static void set_slots(int ki, int net, gboolean grp_) {              // erst KI,
 static int nettest(const char *dir, int mode) {                       // 0 = Verbindung und Schüsse, 1 = Granate und Bombe, 2 = Serverausfall, 3 = Bots und Gruppen
     int bad = 0; pid_t kid, zeuge = 0; fflush(stdout);
     #define NCHECK(c, ...) do { gboolean o_ = (c); printf("%s  LAN: ", o_ ? "OK    " : "FEHLER"); printf(__VA_ARGS__); puts(""); bad += !o_; } while (0)
-    port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; set_slots(0, 2, FALSE);
+    #define LO(n) htonl(0x7F000000 + (n))                          // Gastgeber 127.0.0.2, Gast .3, Zeuge .4, alle auf demselben Port
+    bind_ip = LO(3); port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; set_slots(0, 2, FALSE);
     if (mode == 2) goto absturz;
     if (mode == 3) goto gruppen;
     if (!(kid = fork())) {                                          // Gastgeber steht still in der Mitte
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; nberry = 1; berry[0] = (Deco){22.5f, 9.1f, 1, 0, 1, 0}; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
+        bind_ip = LO(2); g_strlcpy(cfg_name, "Gastgeber", NAMELEN); cfg_rob = RO_JOHNNY; net_init(); menu_action(M_START); P.hp = 100; nberry = 1; berry[0] = (Deco){22.5f, 9.1f, 1, 0, 1, 0}; int joined = 0, died = 0; gint64 end = g_get_monotonic_time() + 40e6;
         while (g_get_monotonic_time() < end) {
             if (P.alive) { P.x = 11.5f; P.y = 8.5f; P.vx = P.vy = 0; } else died = 1;
             if (mode == 1 && bomb.state == B_PLANTED && bomb.who == NOONE) bomb.t = fminf(bomb.t, 1.5f);      // Leger ist weg: nicht die volle Zeit abwarten
@@ -4052,7 +4117,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
         _exit(4);
     }
     if (mode == 1 && !(zeuge = fork())) {                           // zweiter Gast bleibt da, wenn der Bombenleger geht
-        g_strlcpy(cfg_name, "Zeuge", NAMELEN); net_init(); page = 2; char ipt[32]; const Found *f = NULL;
+        bind_ip = LO(4); g_strlcpy(cfg_name, "Zeuge", NAMELEN); net_init(); page = 2; char ipt[32]; const Found *f = NULL;
         for (int i = 0; i < 300 && !f; i++) { net_search(); for (int k = 0; k < 4; k++) if (found[k].seen && !strcmp(found[k].name, "Gastgeber")) f = &found[k]; run_net(.01f); }
         if (!f) _exit(5);
         inet_ntop(AF_INET, &f->ip, ipt, sizeof ipt); g_snprintf(cfg_ip, NAMELEN, "%s:%d", ipt, f->port); menu_action(M_CONN); UNTIL(client && P.alive, 5); if (!client) _exit(6);
@@ -4060,7 +4125,7 @@ static int nettest(const char *dir, int mode) {                       // 0 = Ver
         UNTIL(bomb.state != B_PLANTED || !client, 12); run_net(1); _exit(!client ? 8 : bomb.state == B_NONE ? 0 : 9);
     }
     g_strlcpy(cfg_name, "Gast\u00fc", NAMELEN); cfg_rob = RO_ELFI; net_init(); page = 2;
-    NCHECK(my_port > 0 && lfd >= 0, "Instanz ist sofort Server (Port %d)", my_port);
+    NCHECK(my_port == port_base && lfd >= 0, "Instanz ist sofort Server (Port %d)", my_port);
     Found *f = NULL;
     #define FIND() do { net_search(); f = NULL; for (int i = 0; i < 4; i++) if (found[i].seen && !strcmp(found[i].name, "Gastgeber")) f = &found[i]; } while (0)
     for (int i = 0; i < 300 && !f; i++) { FIND(); run_net(.01f); }
@@ -4117,7 +4182,7 @@ ende:
     return bad;
 gruppen:                                                            // Gastgeber (Rot) mit drei Bots und genau einem Netzwerk-Platz (Blau)
     if (!(kid = fork())) {
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); set_slots(3, 1, FALSE); net_init(); for (int i = 0; i < 5; i++) slot[i].team = (int[]){1, 1, 2, 2, 2}[i]; slot[1].fig = slot[2].fig = RO_CHRIS; menu_action(M_START); int joined = 0; gint64 t1 = g_get_monotonic_time(), t0_ = t1, end = g_get_monotonic_time() + 60e6;
+        bind_ip = LO(2); g_strlcpy(cfg_name, "Gastgeber", NAMELEN); set_slots(3, 1, FALSE); net_init(); for (int i = 0; i < 5; i++) slot[i].team = (int[]){1, 1, 2, 2, 2}[i]; slot[1].fig = slot[2].fig = RO_CHRIS; menu_action(M_START); int joined = 0; gint64 t1 = g_get_monotonic_time(), t0_ = t1, end = g_get_monotonic_time() + 60e6;
         while (g_get_monotonic_time() < end) {
             step(); g_usleep(8000);
             for (int i = 1; i < MAXP; i++) if (pl[i].active) { joined = 1; }
@@ -4132,7 +4197,7 @@ gruppen:                                                            // Gastgeber
     NCHECK(f && f->players == 1 && f->max == 2 && f->bots == 3 && f->teams, "Suche zeigt Plätze, Bots und Teams (%d/%d, %d Bots)", f ? f->players : 0, f ? f->max : 0, f ? f->bots : 0);
     if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     shot(dir, "lan_suche", 1280, 720); page = 2;
-    g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
+    g_snprintf(cfg_ip, NAMELEN, "127.0.0.2:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
     NCHECK(MW == 32 && MH == 25, "Gast hat dieselbe Kartengröße wie der Gastgeber (%d × %d)", MW, MH);
     NCHECK(client && nbots == 3 && teams && me == 4 && grp(me) == 2 && grp(0) == 1, "Gast bekommt Platz 5 und dessen Team, der Gastgeber ist im anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
     if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
@@ -4142,7 +4207,7 @@ gruppen:                                                            // Gastgeber
     int port3 = f->port; fflush(stdout);
     if (!(zeuge = fork())) {                                        // der einzige Platz ist belegt
         for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
-        close(up.fd); up.fd = -1; client = FALSE; me = 0; my_port = 0; net_msg[0] = 0; g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", port3); menu_action(M_CONN); UNTIL(client || strstr(net_msg, "kein Netzwerk-Platz"), 5); _exit(!client && strstr(net_msg, "kein Netzwerk-Platz") ? 0 : 1);
+        close(up.fd); up.fd = -1; client = FALSE; me = 0; my_port = 0; net_msg[0] = 0; g_snprintf(cfg_ip, NAMELEN, "127.0.0.2:%d", port3); menu_action(M_CONN); UNTIL(client || strstr(net_msg, "kein Netzwerk-Platz"), 5); _exit(!client && strstr(net_msg, "kein Netzwerk-Platz") ? 0 : 1);
     }
     for (int i = 0; i < 400 && waitpid(zeuge, &st3, WNOHANG) == 0; i++) run_net(.02f);
     NCHECK(WIFEXITED(st3) && WEXITSTATUS(st3) == 0 && client, "Ein weiterer Gast wird abgewiesen, weil alle Plätze belegt sind (Status %d)", WEXITSTATUS(st3));
@@ -4153,11 +4218,21 @@ gruppen:                                                            // Gastgeber
     set_slots(1, 0, FALSE); return bad;
 absturz:                                                            // Gast erlebt, dass der Server verschwindet
     net_init(); page = 2;
-    if (!(kid = fork())) { close(lfd); close(dfd); my_port = 0; cfg_map = MAP_ISLAND; net_init(); menu_action(M_START); run_net(20); _exit(0); }
-    memset(found, 0, sizeof found); g_usleep(200000); g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", my_port == port_base ? port_base + 1 : port_base);
+    if (!(kid = fork())) { close(lfd); close(dfd); bind_ip = LO(2); cfg_map = MAP_ISLAND; net_init(); menu_action(M_START); run_net(20); _exit(0); }
+    memset(found, 0, sizeof found); g_usleep(200000); g_strlcpy(cfg_ip, "127.0.0.2", NAMELEN);
     menu_action(M_CONN); UNTIL(client && P.alive, 5); gboolean was = client; NCHECK(was && cur_map == MAP_ISLAND && !blocked(P.x, P.y, .2f), "Gast übernimmt die Karte des Servers (%s)", MAPS[cur_map].name); kill(kid, SIGKILL); waitpid(kid, NULL, 0); UNTIL(!client, 5);
     NCHECK(was && !client && page == 2, "Serverabsturz erkannt: %s", net_msg);
     g_strlcpy(cfg_ip, "abc", NAMELEN); menu_action(M_CONN); NCHECK(up.fd < 0, "Ungültige Adresse: %s", net_msg);
+    const int alt = port_base, neu = alt + 10; set_slots(0, 2, FALSE); fflush(stdout);      // nur der eingestellte Port zählt
+    if (!(kid = fork())) { close(lfd); close(dfd); lfd = dfd = -1; bind_ip = LO(2); port_base = neu; net_init(); menu_action(M_START); UNTIL(nclients(), 15); run_net(.5f); set_port(alt + 15); run_net(20); _exit(0); }
+    page = 2; memset(found, 0, sizeof found); UNTIL((net_search(), found[0].seen), 2.5f); NCHECK(!found[0].seen, "Mit anderem Port taucht das Spiel nicht in der Suche auf");
+    g_snprintf(cfg_ip, NAMELEN, "127.0.0.2:%d", neu); menu_action(M_CONN); NCHECK(up.fd < 0 && strstr(net_msg, "Eingestellt ist"), "Fremder Port wird nicht angewählt: %s", net_msg);
+    int ohr[2]; for (int i = 0; i < 2; i++) { struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(neu + i), .sin_addr.s_addr = LO(4)}; ohr[i] = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0); bad += !!bind(ohr[i], (void *)&a, sizeof a); }
+    set_port(neu); NCHECK(my_port == neu, "Port gewechselt auf %d", my_port); UNTIL((net_search(), found[0].seen), 5); NCHECK(found[0].seen && found[0].port == neu, "Mit gleichem Port findet die Suche das Spiel");
+    { Disc d; struct sockaddr_in a = {0}; socklen_t al = sizeof a; gboolean da = recvfrom(ohr[0], &d, sizeof d, 0, (void *)&a, &al) == sizeof d; NCHECK(da && ntohs(a.sin_port) == neu && recv(ohr[1], &d, sizeof d, 0) < 0, "Die Suche sendet von Port %d und nur an diesen", ntohs(a.sin_port)); close(ohr[0]); close(ohr[1]); }
+    g_strlcpy(cfg_ip, "127.0.0.2", NAMELEN); menu_action(M_CONN); UNTIL(client && P.alive, 5); was = client; run_net(2); NCHECK(was && client, "IP ohne Port nutzt den eingestellten, Portwechsel trennt niemanden");
+    leave_server(NULL); set_port(alt + 15); UNTIL((net_search(), found[0].seen), 5); NCHECK(found[0].port == alt + 15, "Gastgeber ist auf dem neuen Port erreichbar"); kill(kid, SIGKILL); waitpid(kid, NULL, 0);
+    { const int fd = socket(AF_INET, SOCK_DGRAM, 0); struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(alt + 17), .sin_addr.s_addr = bind_ip}; bad += !!bind(fd, (void *)&a, sizeof a); set_port(alt + 17); NCHECK(!my_port && lfd < 0 && dfd < 0, "Belegter Port: kein Ausweichen"); close(fd); set_port(alt + 17); NCHECK(my_port == alt + 17, "Wieder frei: nach erneuter Eingabe offen"); }
     set_slots(1, 0, FALSE);
     return bad;
 }
@@ -4349,7 +4424,13 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     CLICK(M_RESET, .5f); CHECK(keymap[A_NADE] == GDK_KEY_g && keymap[A_FWD] == GDK_KEY_w && keymap[A_USE] == GDK_KEY_e, "Standardtasten");
     CLICK(M_TAB + 3, .5f); CHECK(tab == 3, "Reiter Maus per Maus"); shot(dir, "maus", 1280, 720); CLICK(R_MOUSE, 1); CHECK(cfg_mouse == 300, "Mausgeschwindigkeit per Regler"); sel = R_MOUSE; press(GDK_KEY_Left, TRUE); cfg_mouse = 7; cfg_load(); CHECK(cfg_mouse == 295, "Mausgeschwindigkeit gespeichert und geladen");
     { float d[3]; gboolean al = P.alive; P.alive = TRUE; for (int i = 0; i < 3; i++) { cfg_mouse = (int[]){50, 100, 200}[i]; P.yaw = 0; mouse_look(100, 0); d[i] = P.yaw; } P.yaw = 0; P.alive = al; CHECK(fabsf(d[1] - .23f) < .001f && fabsf(d[0] * 2 - d[1]) < .001f && fabsf(d[2] - d[1] * 2) < .001f, "Umsehen bei 50, 100 und 200 %%: %.3f, %.3f, %.3f", d[0], d[1], d[2]); }
-    CLICK(M_RESET, .5f); CHECK(cfg_mouse == 100, "Standardwert der Maus"); cfg_save(); tab = 0;
+    CLICK(M_RESET, .5f); CHECK(cfg_mouse == 100, "Standardwert der Maus"); cfg_save();
+    CLICK(M_TAB + 4, .5f); CHECK(tab == 4, "Reiter Netzwerk per Maus"); shot(dir, "netzwerk", 1280, 720);
+    #define TIPP(s) do { CLICK(R_PORT, .5f); for (int i_ = 0; i_ < 6; i_++) press(GDK_KEY_BackSpace, TRUE); for (const char *t_ = s; *t_; t_++) press(*t_, TRUE); } while (0)
+    TIPP("5x00001"); CHECK(!strcmp(port_txt, "50000"), "Portfeld nimmt nur fünf Ziffern: %s", port_txt); press(GDK_KEY_Return, TRUE); CHECK(port_base == 50000 && !edit, "Enter übernimmt den Port");
+    port_base = 1; cfg_load(); CHECK(port_base == 50000 && !strcmp(port_txt, "50000"), "Port gespeichert und geladen");
+    TIPP("80"); press(GDK_KEY_Return, TRUE); CHECK(port_bad && port_base == 50000 && !strcmp(port_txt, "50000"), "Port 80 wird abgelehnt"); shot(dir, "netzwerk2", 1280, 720); TIPP("65536"); press(GDK_KEY_Escape, TRUE); CHECK(port_bad && port_base == 50000 && page == 1, "Port 65536 wird abgelehnt");
+    TIPP("51000"); CLICK(M_TAB, .5f); CHECK(port_base == 51000 && !port_bad && tab == 0, "Klick daneben übernimmt den Port"); CLICK(M_TAB + 4, .5f); render(); shot(dir, "netzwerk2", 1280, 720); CLICK(M_RESET, .5f); CHECK(port_base == PORT_BASE && !strcmp(port_txt, "45454"), "Standardport"); cfg_save(); tab = 0; shot(dir, "einstellungen", 1280, 720);
     press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück");
     g_free(cfg_path); cfg_path = NULL;
     render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Spielertabelle");

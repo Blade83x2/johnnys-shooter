@@ -22,7 +22,7 @@ Karohemd, Schal, Dutt und langer Bart. Am Dynamitgürtel hängen Bierdosenbombe 
 
 ### Fred – KI PromtMaster
 
-Cowboy mit Headset und Laptop. Er geht gebückt, weil er einen mannshohen Serverschrank mit Antenne auf dem Rücken trägt.
+Cowboy mit Headset und Laptop, auf den Hosenbeinen steht „Knuddels“. Er geht gebückt, weil er einen mannshohen Serverschrank mit Antenne und dem Schild „FredFlix“ auf dem Rücken trägt.
 
 ![Fred von vorn, von der Seite und von hinten](bilder/fred.jpg)
 
@@ -191,7 +191,8 @@ Tannenzweig, Palmwedel, Laub und Gras aus `leaves.png` bilden die Blätter der P
 |---|---|
 | `build_models.py` → `models.bin`, `johnnys_shooter.blend` | Figuren, Waffen und Zubehör |
 | `build_nature.py` → `nature.bin`, `landschaft.blend` | Landschaft, Häuser und Deckung |
+| `build_labels.py` → `labels.png` | Freds Schriftzüge |
 | `build_leaves.py` → `leaves.png` | Blätter |
 | `build_docs.py` → `README.md`, `bilder/` | diese Übersicht |
 
-Nach Änderungen: `make models` oder `make leaves`, dann `make` und `make modellbilder`.
+Nach Änderungen: `make models` oder `make labels`, dann `make` und `make modellbilder`.

@@ -6,7 +6,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__)); SRC = sys.argv[1]; OUT = os.path.join(HERE, 'bilder')
 FIGUREN = {
     'chris': 'Karohemd, Schal, Dutt und langer Bart. Am Dynamitgürtel hängen Bierdosenbombe und Handy, auf dem Rücken prangt ein Smiley.',
-    'fred': 'Cowboy mit Headset und Laptop. Er geht gebückt, weil er einen mannshohen Serverschrank mit Antenne auf dem Rücken trägt.',
+    'fred': 'Cowboy mit Headset und Laptop, auf den Hosenbeinen steht „Knuddels“. Er geht gebückt, weil er einen mannshohen Serverschrank mit Antenne und dem Schild „FredFlix“ auf dem Rücken trägt.',
     'elfi': 'Getigerte Katze auf zwei Beinen, mit blauem Halstuch und langem Schwanz.',
     'claudia': 'Grüne Haut, zerrissenes lila Kleid und Verbände.',
     'eiermann': 'Huhn mit Krone, Federn und rotem Königsumhang.',
@@ -64,6 +64,6 @@ for t, g in NATUR: o += [f'## {t}', ''] + raster(g) + ['']
 o += ['## Blätter', '',
       'Tannenzweig, Palmwedel, Laub und Gras aus `leaves.png` bilden die Blätter der Pflanzen.', '', '![Die vier Blattbilder](bilder/blaetter.jpg)', '',
       '## Dateien', '', '| Datei | Inhalt |', '|---|---|', '| `build_models.py` → `models.bin`, `johnnys_shooter.blend` | Figuren, Waffen und Zubehör |', '| `build_nature.py` → `nature.bin`, `landschaft.blend` | Landschaft, Häuser und Deckung |',
-      '| `build_leaves.py` → `leaves.png` | Blätter |', '| `build_docs.py` → `README.md`, `bilder/` | diese Übersicht |', '',
-      'Nach Änderungen: `make models` oder `make leaves`, dann `make` und `make modellbilder`.', '']
+      '| `build_labels.py` → `labels.png` | Freds Schriftzüge |', '| `build_leaves.py` → `leaves.png` | Blätter |', '| `build_docs.py` → `README.md`, `bilder/` | diese Übersicht |', '',
+      'Nach Änderungen: `make models` oder `make labels`, dann `make` und `make modellbilder`.', '']
 with open(os.path.join(HERE, 'README.md'), 'w', encoding='utf-8') as f: f.write('\n'.join(o))

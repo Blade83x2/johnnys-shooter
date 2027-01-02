@@ -22,7 +22,7 @@ Teilnehmer haben feste Nummern: 0 bis 7 sind Menschen (`pl[]`, 0 ist der Gastgeb
 
 ## Netzwerk
 
-Jede Instanz lauscht auf dem ersten freien Port ab 45454 (TCP für das Spiel, UDP für die Suche). Auf Suchanfragen antwortet sie nur, wenn die Runde einen Netzwerk-Platz hat.
+Jede Instanz lauscht nur auf `port_base` (Einstellung „Port“, normal 45454; TCP für das Spiel, UDP für die Suche). Suchanfragen und Antworten gehen von diesem Port an denselben Port. Beim Beitreten ist er der Zielport, den Absenderport der TCP-Verbindung vergibt das System. Auf Suchanfragen antwortet sie nur, wenn die Runde einen Netzwerk-Platz hat.
 
 - Rahmen: `u16` Länge, `u8` Typ, Nutzdaten fester Größe.
 - Der Server entscheidet über Treffer, Leben, Gegenstände, KI und Punkte. Clients bewegen sich selbst; der Server prüft nur, ob die Position frei ist.
@@ -72,6 +72,6 @@ Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Än
 
 Die Bilder der README stellt `bilder()` in `main.c` nach. Nach sichtbaren Änderungen `make bilder` ausführen; steht hinter einer Figur „VERDECKT“, passt ihr Platz in der Szene nicht mehr.
 
-Nach Änderungen an Modellen `make modellbilder` ausführen: `modellbilder()` in `main.c` fotografiert jedes Modell mit dem CPU-Renderer, `models/build_docs.py` schreibt daraus `models/README.md` und `models/bilder/`. Ein neues Modell braucht dort eine Beschreibung, sonst bricht das Skript ab.
+Nach Änderungen an Modellen oder Schriftzügen `make modellbilder` ausführen: `modellbilder()` in `main.c` fotografiert jedes Modell mit dem CPU-Renderer, `models/build_docs.py` schreibt daraus `models/README.md` und `models/bilder/`. Ein neues Modell braucht dort eine Beschreibung, sonst bricht das Skript ab.
 
-Ohne Tonserver oder Grafikkarte werden die betroffenen Prüfungen übersprungen. Jeder Netzwerktest nutzt eigene Ports, derselbe Test darf aber nicht zweimal gleichzeitig laufen.
+Ohne Tonserver oder Grafikkarte werden die betroffenen Prüfungen übersprungen. Jeder Netzwerktest nutzt eigene Ports und gibt seinen Instanzen über `bind_ip` eigene Adressen (127.0.0.2 bis 127.0.0.4), derselbe Test darf aber nicht zweimal gleichzeitig laufen.

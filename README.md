@@ -8,7 +8,7 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen bis zu
 |---|---|
 | ![Kampf in der Halle](docs/kampf.jpg) | ![Wüste](docs/wueste.jpg) |
 | ![Berge](docs/berge.jpg) | ![Insel](docs/insel.jpg) |
-| ![Team Rot gegen Team Blau](docs/teams.jpg) | ![Einstellungen mit vier Reitern](docs/einstellungen.jpg) |
+| ![Team Rot gegen Team Blau](docs/teams.jpg) | ![Einstellungen mit fünf Reitern](docs/einstellungen.jpg) |
 
 ## Was drin ist
 
@@ -33,7 +33,7 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen bis zu
 - **Acht Plätze je Karte:** In einer Tabelle legst du für jeden Platz fest, ob dort die KI oder ein Netzwerkspieler spielt oder ob er geschlossen bleibt, dazu Figur und Team.
 - **Teams:** Rot, Blau oder kein Team, auch gemischt und ohne LAN.
 - **Ton** in Stereo, Mono, Kopfhörer 3D, Surround 5.1 und 7.1 oder als Dolby Digital.
-- **Einstellungen** in vier Reitern: Audio, Grafik, Tasten-Steuerung und Maus.
+- **Einstellungen** in fünf Reitern: Audio, Grafik, Tasten-Steuerung, Maus und Netzwerk.
 
 ## Installieren und starten
 
@@ -100,11 +100,13 @@ Wer zuerst **10 Punkte** hat, gewinnt. Ein Team braucht gemeinsam **20 Punkte**.
 Findet ihr euch nicht, blockiert meist die Firewall. Auf dem PC des Gastgebers freigeben:
 
 ```sh
-sudo ufw allow 45454:45457/tcp
-sudo ufw allow 45454:45457/udp
+sudo ufw allow 45454/tcp
+sudo ufw allow 45454/udp
 ```
 
-Das Spiel ist für das Heimnetz gedacht. Die Verbindung ist nicht verschlüsselt und hat kein Passwort, gib die Ports also nicht ins Internet frei.
+Den Port änderst du unter **Einstellungen → Netzwerk**. Er gilt sofort und muss bei allen Mitspielern gleich sein, sonst findet ihr euch nicht. Das Spiel nutzt nur diesen einen Port und weicht nicht aus: Ist er belegt, meldet es das, und du wählst einen anderen. Zwei Spiele auf demselben PC können deshalb nicht miteinander spielen.
+
+Das Spiel ist für das Heimnetz gedacht. Die Verbindung ist nicht verschlüsselt und hat kein Passwort, gib den Port also nicht ins Internet frei.
 
 ## Einstellungen
 
@@ -114,6 +116,7 @@ Das Spiel ist für das Heimnetz gedacht. Die Verbindung ist nicht verschlüsselt
 | Grafik | Berechnung (Grafikkarte oder Prozessor), Auflösung, Kantenglättung, Texturen, Sichtfeld, Helligkeit, Vollbild, Bildrate anzeigen |
 | Tasten-Steuerung | 13 Aktionen frei belegen: Aktion anklicken, neue Taste drücken. Esc bricht ab. Ist die Taste schon vergeben, tauschen beide Aktionen. |
 | Maus | Mausgeschwindigkeit von 10 bis 300 %, gilt auch im Zielfernrohr |
+| Netzwerk | Port für das LAN-Spiel, normal 45454 |
 
 „Standardwerte“ setzt nur den offenen Reiter zurück. Gespeichert wird alles in `~/.config/johnnys-shooter/einstellungen.ini`.
 
@@ -138,8 +141,8 @@ Aufbau, Netzwerkprotokoll, Ton und Tests beschreibt [docs/ENTWICKLUNG.md](docs/E
 | `models/build_models.py` | baut alle 3D-Modelle in Blender |
 | `models/build_nature.py` | baut Felsen, Bäume, Häuser und Kisten in Blender |
 | [`models/README.md`](models/README.md) | Bilder und Maße aller Modelle, erzeugt von `models/build_docs.py` |
-| `models/build_leaves.py` | malt die Blätter |
-| `models/*.bin`, `models/leaves.png` | fertige Ergebnisse, werden ins Programm eingebettet |
+| `models/build_labels.py`, `models/build_leaves.py` | malen Freds Schriftzüge und die Blätter |
+| `models/*.bin`, `models/labels.png`, `models/leaves.png` | fertige Ergebnisse, werden ins Programm eingebettet |
 | `models/johnnys_shooter.blend`, `models/landschaft.blend` | alle Modelle zum Anschauen in Blender |
 
 ```sh
@@ -147,7 +150,7 @@ make test      # automatische Tests
 make bilder    # Bilder in docs/ neu aufnehmen (OpenGL 3.3, python3-pil)
 make modellbilder  # Bilder und Tabellen in models/README.md neu erzeugen (python3-pil)
 make models    # Modelle neu bauen (Blender, getestet mit 5.3, und zstd)
-make leaves    # Blätter neu malen (python3-pil)
+make labels    # Freds Schriftzüge und Blätter neu malen (python3-pil, python3-numpy, python3-scipy)
 make           # danach das Spiel neu bauen
 ```
 
