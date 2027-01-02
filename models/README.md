@@ -2,11 +2,11 @@
 
 <!-- Erzeugt von models/build_docs.py (make modellbilder). Texte dort ändern. -->
 
-Alle Figuren, Waffen und Landschaftsteile des Spiels. Die Bilder zeichnet der Renderer des Spiels selbst, Farben, Materialien und Schriftzüge sehen also aus wie in der Runde.
+Alle Figuren, Waffen und Landschaftsteile des Spiels. Die Bilder zeichnet der Renderer des Spiels selbst, Farben und Materialien sehen also aus wie in der Runde.
 
 Maße stehen als Länge × Breite × Höhe in Kartenfeldern, bei Landschaft und Häusern zählt die Höhe ab dem Boden. Eine Figur ist rund 0,9 Felder hoch. Waffen sind in der Hand einer Figur halb so groß wie angegeben.
 
-[Figuren](#figuren) · [Waffen](#waffen) · [Zubehör](#zubehör) · [Felsen](#felsen) · [Pflanzen](#pflanzen) · [Häuser](#häuser) · [Deckung und Kleinteile](#deckung-und-kleinteile) · [Schriftzüge und Blätter](#schriftzüge-und-blätter) · [Dateien](#dateien)
+[Figuren](#figuren) · [Waffen](#waffen) · [Zubehör](#zubehör) · [Felsen](#felsen) · [Pflanzen](#pflanzen) · [Häuser](#häuser) · [Deckung und Kleinteile](#deckung-und-kleinteile) · [Blätter](#blätter) · [Dateien](#dateien)
 
 ## Figuren
 
@@ -38,7 +38,7 @@ Getigerte Katze auf zwei Beinen, mit blauem Halstuch und langem Schwanz.
 
 ### Claudia – Der Zombie
 
-Grüne Haut, zerrissenes lila Kleid, Verbände und der Schriftzug „JohnDEAD“ auf dem Rücken.
+Grüne Haut, zerrissenes lila Kleid und Verbände.
 
 ![Claudia von vorn, von der Seite und von hinten](bilder/claudia.jpg)
 
@@ -62,7 +62,7 @@ Krone, Arbeitskleidung mit Reflexstreifen, auf dem Rücken ein Solarmodul mit Ka
 
 ### Rosi – Ganz in Rosa
 
-Zöpfe mit Schleife, Kleid und Stiefel, alles in Rosa. Hinten steht „Johnnys Killa“.
+Zöpfe mit Schleife, Kleid und Stiefel, alles in Rosa.
 
 ![Rosi von vorn, von der Seite und von hinten](bilder/rosi.jpg)
 
@@ -70,7 +70,7 @@ Zöpfe mit Schleife, Kleid und Stiefel, alles in Rosa. Hinten steht „Johnnys K
 
 ### Rudi – Der Anwalt mit Aktenkoffer
 
-Anzug, Krawatte, goldene Brille und ein Aktenkoffer der „Krämer inc“.
+Anzug, Krawatte, goldene Brille und ein Aktenkoffer.
 
 ![Rudi von vorn, von der Seite und von hinten](bilder/rudi.jpg)
 
@@ -86,7 +86,7 @@ Dreadlocks unter der Strickmütze, kurze Hose, Sandalen und ein Schneckenhaus al
 
 ### Johnny – Herr der Dinge
 
-Stirnreif, Schulterpanzer, ein Ring an der Kette, Schlüssel und Trank am Gürtel. Auf dem grünen Umhang steht „Killa Johnny“.
+Stirnreif, Schulterpanzer, ein Ring an der Kette, Schlüssel und Trank am Gürtel, dazu ein grüner Umhang.
 
 ![Johnny von vorn, von der Seite und von hinten](bilder/johnny.jpg)
 
@@ -179,11 +179,7 @@ Zielfernrohr und Zweibein. Verschluss und Magazin sind eigene Teile.
 | ![Holzstapel](bilder/woodpile.jpg)<br>**Holzstapel** · `woodpile`<br>0,83 × 0,82 × 0,78<br>2.592 Dreiecke | ![Umgestürzter Stamm](bilder/fallen.jpg)<br>**Umgestürzter Stamm** · `fallen`<br>0,95 × 0,36 × 0,43<br>156 Dreiecke | ![Baumstumpf](bilder/stump.jpg)<br>**Baumstumpf** · `stump`<br>0,56 × 0,56 × 0,34<br>110 Dreiecke |
 | ![Mauerrest](bilder/ruin.jpg)<br>**Mauerrest** · `ruin`<br>1,00 × 1,00 × 1,32<br>1.080 Dreiecke | ![Tonkrug](bilder/jar.jpg)<br>**Tonkrug** · `jar`<br>0,35 × 0,35 × 0,36<br>284 Dreiecke | ![Ruderboot](bilder/boat.jpg)<br>**Ruderboot** · `boat`<br>1,24 × 0,52 × 0,34<br>264 Dreiecke |
 
-## Schriftzüge und Blätter
-
-Die Airbrush-Schriftzüge aus `labels.png` liegen auf Kleidung und Zubehör der Figuren.
-
-![Alle Schriftzüge](bilder/schriftzuege.jpg)
+## Blätter
 
 Tannenzweig, Palmwedel, Laub und Gras aus `leaves.png` bilden die Blätter der Pflanzen.
 
@@ -195,8 +191,7 @@ Tannenzweig, Palmwedel, Laub und Gras aus `leaves.png` bilden die Blätter der P
 |---|---|
 | `build_models.py` → `models.bin`, `johnnys_shooter.blend` | Figuren, Waffen und Zubehör |
 | `build_nature.py` → `nature.bin`, `landschaft.blend` | Landschaft, Häuser und Deckung |
-| `build_labels.py` → `labels.png` | Schriftzüge |
 | `build_leaves.py` → `leaves.png` | Blätter |
 | `build_docs.py` → `README.md`, `bilder/` | diese Übersicht |
 
-Nach Änderungen: `make models` oder `make labels`, dann `make` und `make modellbilder`.
+Nach Änderungen: `make models` oder `make leaves`, dann `make` und `make modellbilder`.

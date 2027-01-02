@@ -72,6 +72,6 @@ Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Än
 
 Die Bilder der README stellt `bilder()` in `main.c` nach. Nach sichtbaren Änderungen `make bilder` ausführen; steht hinter einer Figur „VERDECKT“, passt ihr Platz in der Szene nicht mehr.
 
-Nach Änderungen an Modellen oder Schriftzügen `make modellbilder` ausführen: `modellbilder()` in `main.c` fotografiert jedes Modell mit dem CPU-Renderer, `models/build_docs.py` schreibt daraus `models/README.md` und `models/bilder/`. Ein neues Modell braucht dort eine Beschreibung, sonst bricht das Skript ab.
+Nach Änderungen an Modellen `make modellbilder` ausführen: `modellbilder()` in `main.c` fotografiert jedes Modell mit dem CPU-Renderer, `models/build_docs.py` schreibt daraus `models/README.md` und `models/bilder/`. Ein neues Modell braucht dort eine Beschreibung, sonst bricht das Skript ab.
 
 Ohne Tonserver oder Grafikkarte werden die betroffenen Prüfungen übersprungen. Jeder Netzwerktest nutzt eigene Ports, derselbe Test darf aber nicht zweimal gleichzeitig laufen.

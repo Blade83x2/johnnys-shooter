@@ -1962,7 +1962,7 @@ static Mat material(int t, float fu, float fv) {
     return (Mat){h, r, g, b, e};
 }
 static gboolean no_tex;
-static void load_models(void), load_labels(void);
+static void load_models(void);
 static void make_texture(int t) {
     Mat *m = g_new(Mat, TS * TS);
     {
@@ -2074,7 +2074,7 @@ static void make_light(void) {                                       // Lichtkar
     }
 }
 static void make_world(void) {
-    int first = cur_map; make_decals(); load_models(); load_labels(); set_grid(MAP_HALL); make_light();
+    int first = cur_map; make_decals(); load_models(); set_grid(MAP_HALL); make_light();
     set_map(first);
 }
 static void light_out(float x, float y, float *o);
@@ -2289,8 +2289,6 @@ static void draw_prims(const Prim *ps, int n, const Frame *f) {
 /* ---------------------------------------------------------- 3D-Modelle
  * In Blender gebaut (models/build_models.py) und hier fest eingebettet. */
 __asm__(".section .rodata\n.balign 16\nmodels_bin:\n.incbin \"models/models.bin\"\nmodels_end:\n.byte 0\n.previous\n");
-__asm__(".section .rodata\nlabels_png:\n.incbin \"models/labels.png\"\nlabels_end:\n.byte 0\n.previous\n");
-extern const guint8 labels_png[] __asm__("labels_png"), labels_end[] __asm__("labels_end");
 extern const guint8 models_bin[] __asm__("models_bin"), models_end[] __asm__("models_end");
 enum { M_RIFLE, M_RIFLE_MAG, M_PISTOL_, M_PISTOL_MAG, M_PISTOL_MOVE, M_SMG_, M_SMG_MAG, M_SHOTGUN_, M_SHOTGUN_MOVE, M_SNIPER_, M_SNIPER_MAG, M_SNIPER_MOVE,
        M_NADE, M_C4, M_HAND_R, M_HAND_L, NBASE, NNAT = NBASE + NROB * 9,
@@ -2310,8 +2308,7 @@ static Mesh mesh[NMESH];
 typedef struct { V3 x, y, z, t; } Xf;                               // Spalten der Matrix und Verschiebung
 typedef struct { float x, y, iz, n[3], p[3], c[3], ao; } RVert;
 typedef struct { int v[3], call; short y0, y1; guint8 mat, lod; } RTri;
-typedef struct { V3 u, v, n; float u0, v0, tex; int id; } Decal;       // u, v: Modellpunkt -> Bildkoordinate 0..1, n: Blickrichtung im Zeichenrahmen
-typedef struct { Frame f; float sc, ts; int nd; Decal d[3]; V3 sun; float tint, ox, fogk, fogc[3]; guint8 house, moss; } RCall;
+typedef struct { Frame f; float sc, ts; V3 sun; float tint, ox, fogk, fogc[3]; guint8 house, moss; } RCall;
 static V3 card_sun; static float card_tint;                         // Licht für Blattkarten, wird je Eckpunkt berechnet
 static RVert *rv; static RTri *rt; static RCall rc_[2048]; static int nrv, nrt, nrc, caprv, caprt;
 
@@ -2327,31 +2324,6 @@ static void load_models(void) {
     }
     }
     for (int i = 0; i < NMESH; i++) if (!mesh[i].nv) g_error("Modell %s fehlt in models.bin oder nature.bin", mn[i]);
-}
-/* Airbrush-Schriftzüge (models/build_labels.py), werden beim Zeichnen auf die Panzerung projiziert */
-enum { A_KILLA, A_DEAD, A_KRAEMER, A_JOHNNY, BIG, A_NIKE = BIG * 2, A_FREDFLIX, A_KNUDDELS, NLAB, LW = 1024, LMIPS = 7 };              // + BIG: zweizeilige Fassung
-#define LHI(i) ((i) < BIG || (i) >= A_NIKE ? 320 : 768)
-#define LTOP(i) ((i) < BIG ? (i) * 320 : (i) <= A_NIKE ? BIG * 320 + ((i) - BIG) * 768 : BIG * 1088 + ((i) - A_NIKE) * 320)
-enum { F_FRONT, F_BACK, F_RIGHT, F_LEFT };
-static guint32 *lab[NLAB][LMIPS];
-static const struct { int rob, limb, id, face; float x, y, z, hw, rot; } LAB[] = {        // Mitte, halbe Breite, Drehung in Grad
-    {RO_FRED, L_TORSO, A_FREDFLIX, F_BACK, 0, 0, .364f, .068f, 0}, {RO_FRED, L_THIGH, A_KNUDDELS, F_RIGHT, .002f, 0, -.0905f, .073f, 90}, {RO_FRED, L_THIGH, A_KNUDDELS, F_FRONT, 0, 0, -.0945f, .073f, 90}, {RO_CLAUDIA, L_TORSO, BIG + A_DEAD, F_BACK, 0, 0, .1f, .062f, 0}, {RO_ROSI, L_TORSO, BIG + A_KILLA, F_BACK, 0, 0, .115f, .06f, 0},
-    {RO_RUDI, L_PELVIS, A_KRAEMER, F_RIGHT, 0, 0, -.106f, .068f, 0}, {RO_JOHNNY, L_TORSO, BIG + A_JOHNNY, F_BACK, 0, 0, .04f, .085f, 0}, {RO_CHRIS, L_THIGH, A_KILLA, F_RIGHT, .002f, 0, -.104f, .057f, 90},
-    {RO_CHRIS, L_FOOT, A_NIKE, F_RIGHT, .012f, 0, -.0135f, .031f, 0}, {RO_CHRIS, L_FOOT, A_NIKE, F_LEFT, .012f, 0, -.0135f, .031f, 0}};
-static cairo_status_t png_mem(void *c, unsigned char *d, unsigned n) { const guint8 **p = c; if (n > (gsize)(labels_end - *p)) return CAIRO_STATUS_READ_ERROR; memcpy(d, *p, n); *p += n; return CAIRO_STATUS_SUCCESS; }
-static void load_labels(void) {
-    const guint8 *p = labels_png; cairo_surface_t *q = cairo_image_surface_create_from_png_stream(png_mem, &p);
-    if (cairo_surface_status(q) || cairo_image_surface_get_width(q) != LW || cairo_image_surface_get_height(q) != LTOP(NLAB) || cairo_image_surface_get_format(q) != CAIRO_FORMAT_ARGB32) g_error("labels.png ist unbrauchbar");
-    int st = cairo_image_surface_get_stride(q) / 4; const guint32 *d = (const guint32 *)cairo_image_surface_get_data(q);
-    for (int i = 0; i < NLAB; i++) for (int m = 0; m < LMIPS; m++) {
-        int w = LW >> m, h = LHI(i) >> m; guint32 *o = lab[i][m] = g_new(guint32, w * h), *a = m ? lab[i][m - 1] : NULL;
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            if (!m) { o[y * w + x] = d[(LTOP(i) + y) * st + x]; continue; }
-            guint32 v = 0; for (int c = 0; c < 32; c += 8) { int t = 2; for (int k = 0; k < 4; k++) t += a[(y * 2 + (k >> 1)) * w * 2 + x * 2 + (k & 1)] >> c & 255; v |= (guint32)(t / 4) << c; }
-            o[y * w + x] = v;
-        }
-    }
-    cairo_surface_destroy(q);
 }
 /* ---------------------------------------------------------- Außenwelt
  * Himmel und ferne Landschaft als Rundbild, Boden aus gemischten Schichten, Schatten der Kulisse vorausberechnet */
@@ -2440,6 +2412,7 @@ static inline guint32 sky_at(float u, float el) {                   // u: Azimut
     float v = el / (el + .9f) * SKH - .5f; int a = (int)(u * 256) & (SKW * 256 - 1), b = clampf(v, 0, SKH - 1.01f) * 256, x = a >> 8, y = b >> 8, x1 = (x + 1) & (SKW - 1); const guint32 *p = sky + y * SKW, *q = p + SKW;
     return lerp4(p[x], p[x1], q[x], q[x1], a & 255, b & 255);
 }
+static cairo_status_t png_mem(void *c, unsigned char *d, unsigned n) { const guint8 **p = c; if (n > (gsize)(leaves_end - *p)) return CAIRO_STATUS_READ_ERROR; memcpy(d, *p, n); *p += n; return CAIRO_STATUS_SUCCESS; }
 static void load_nature(void) {
     const guint8 *p = leaves_png; cairo_surface_t *q = cairo_image_surface_create_from_png_stream(png_mem, &p); int st = cairo_image_surface_get_stride(q) / 4;
     if (cairo_surface_status(q) || cairo_image_surface_get_width(q) != 2048 || cairo_image_surface_get_height(q) != 512 || cairo_image_surface_get_format(q) != CAIRO_FORMAT_ARGB32) g_error("leaves.png ist unbrauchbar");
@@ -2610,17 +2583,6 @@ static void light_out(float x, float y, float *o) {
 static inline V3 vadd(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
 static inline V3 xf_dir(const Xf *m, V3 p) { return vadd(vadd(vmul(m->x, p.x), vmul(m->y, p.y)), vmul(m->z, p.z)); }
 static inline V3 xf_pt(const Xf *m, V3 p) { return vadd(xf_dir(m, p), m->t); }
-/* Schriftzüge eines Körperteils vorbereiten; gespiegelte linke Glieder bekommen lesbare statt spiegelverkehrte Schrift */
-static void set_decals(RCall *k, int id, const Xf *m, float scale, float sgn) {
-    k->nd = 0; if (id < NBASE || id >= NNAT) return;
-    static const V3 N[4] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}}, R[4] = {{0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}};
-    float sz = sqrtf(dot(m->z, m->z)) / scale;                      // gestreckte Glieder sollen die Schrift nicht verzerren
-    for (guint i = 0; i < G_N_ELEMENTS(LAB) && k->nd < 3; i++) if (id == LIMB(LAB[i].rob, LAB[i].limb)) {
-        Decal *d = &k->d[k->nd++]; float a = LAB[i].rot * PI / 180, c = cosf(a), n = sinf(a), w = .5f / (LAB[i].hw * (sz > 1.5f ? 1.5f : 1)), h = w * LW / LHI(LAB[i].id); V3 r = vmul(R[LAB[i].face], sgn), o = v3(LAB[i].x, LAB[i].y, sz > 1.5f ? -.088f : LAB[i].z);   // eigener Arm: Schrift ins Bild rücken
-        d->u = vmul(v3(r.x * c, r.y * c, n * sz), w); d->v = vmul(v3(r.x * n, r.y * n, -c * sz), h); d->u0 = .5f - dot(d->u, o); d->v0 = .5f - dot(d->v, o);
-        d->n = norm(xf_dir(m, N[LAB[i].face])); d->tex = LW * w / scale; d->id = LAB[i].id;
-    }
-}
 static Xf xf_at(V3 t, float k) { return (Xf){v3(k, 0, 0), v3(0, k, 0), v3(0, 0, k), t}; }
 static Xf xf_shift(Xf m, V3 o) { m.t = xf_pt(&m, o); return m; }
 static Xf xf_mul(const Xf *a, const Xf *b) { return (Xf){xf_dir(a, b->x), xf_dir(a, b->y), xf_dir(a, b->z), xf_pt(a, b->t)}; }
@@ -2647,7 +2609,7 @@ static void draw_mesh(int id, const Xf *m, const Frame *f, const float *team, co
     if (nrt + q->ni + 64 > caprt) rt = g_renew(RTri, rt, caprt = (nrt + q->ni) * 2 + 4096);
     float scale = sqrtf(dot(m->x, m->x)), sgn = dot(cross(m->x, m->y), m->z) > 0 ? 1 : -1; V3 nz = vmul(m->z, 1 / dot(m->z, m->z)), nx = vmul(m->x, 1 / (scale * scale)), ny = vmul(m->y, 1 / dot(m->y, m->y));
     static float *dep; static int capd; if (q->nv > capd) dep = g_renew(float, dep, capd = q->nv);
-    int base = nrv, call = nrc; RCall *rc = &rc_[nrc++]; rc->f = *f; rc->sc = SC; rc->ts = 3 / scale; set_decals(rc, id, m, scale, sgn);
+    int base = nrv, call = nrc; RCall *rc = &rc_[nrc++]; rc->f = *f; rc->sc = SC; rc->ts = 3 / scale;
     const float near = .006f;
     #define PROJ(o, D, Sd, Z) do { (o)->iz = 1 / (D); (o)->x = W * .5f + (Sd) * (o)->iz * SC; (o)->y = f->hor - (Z) * (o)->iz * SC; } while (0)
     for (int i = 0; i < q->nv; i++) {
@@ -2706,21 +2668,11 @@ static inline guint32 shade_mesh(const RCall *k, int mat, const float *a, int x,
         else { u = ax > ay && ax > az ? a[4] * s * 2 : a[3] * s * 2; v = az >= ax && az >= ay ? a[4] * s * 2 : a[5] * s * 2; }
         dt = sample(M[mat].tex, lod(t / k->sc * TS * k->ts * .9f), u + 8, v + 8).g / 128.f; dt = 1 + (dt - 1) * rough;
     }
-    float cr = a[6], cg = a[7], cb = a[8], gr = 0, gg = 0, gb = 0;             // g: Eigenleuchten der Farbe
-    for (int i = 0; i < k->nd; i++) {                               // aufgesprühte Schrift
-        const Decal *d = &k->d[i]; float fc = dot(n, d->n); if (fc < .2f) continue;
-        V3 p = v3(a[3], a[4], a[5]); float u = dot(d->u, p) + d->u0, v = dot(d->v, p) + d->v0; if (u <= 0 || v <= 0 || u >= 1 || v >= 1) continue;
-        float px = t / k->sc * d->tex; int l = 0; while (l < LMIPS - 1 && px > 1.4f) { px *= .5f; l++; }
-        int w = LW >> l, h = LHI(d->id) >> l; float X = clampf(u * w - .5f, 0, w - 1.001f), Y = clampf(v * h - .5f, 0, h - 1.001f); int xi = X, yi = Y; float fx = X - xi, fy = Y - yi, q[4];
-        const guint32 *e = lab[d->id][l] + yi * w + xi;
-        for (int c_ = 0; c_ < 4; c_++) { int sh = c_ * 8; q[c_] = ((e[0] >> sh & 255) * (1 - fx) + (e[1] >> sh & 255) * fx) * (1 - fy) + ((e[w] >> sh & 255) * (1 - fx) + (e[w + 1] >> sh & 255) * fx) * fy; }
-        float al = fminf(1, (fc - .2f) * 5), ia = 1 - q[3] / 255 * al; cr = cr * ia + q[2] * al * 1.12f; cg = cg * ia + q[1] * al * 1.12f; cb = cb * ia + q[0] * al * 1.12f; gr = gr * ia + q[2] * al; gg = gg * ia + q[1] * al; gb = gb * ia + q[0] * al;
-    }
+    float cr = a[6], cg = a[7], cb = a[8];
     float df = (.3f + .38f * nv + .4f * fmaxf(0, n.z) + .12f * fmaxf(0, -n.y)) * M[mat].d * ao * dt, fr = 1 - nv; fr *= fr; fr *= fr;
     float up = clampf((rz + .15f) * 1.4f, 0, 1), env = (.1f + .9f * up * up) * (M[mat].e + fr * (M[mat].e + .05f)) * ao * dt, hl = fmaxf(0, rx * .22f - ry * .3f + rz * .93f); hl *= hl; hl *= hl; hl *= hl; hl *= hl; hl *= hl;
     float sp = (hl * M[mat].s * dt * ao + (M[mat].metal ? 0 : env)) * 200, me = M[mat].metal ? env * 1.5f : 0;
-    gr *= .34f; gg *= .34f; gb *= .34f;
-    return pack((cr * (df + me) + sp) * f->l[0] + hu + gr, (cg * (df + me) + sp) * f->l[1] + hu * .8f + gg, gb + (cb * (df + me) + sp) * f->l[2] + hu * .8f);
+    return pack((cr * (df + me) + sp) * f->l[0] + hu, (cg * (df + me) + sp) * f->l[1] + hu * .8f, (cb * (df + me) + sp) * f->l[2] + hu * .8f);
 }
 static inline gboolean shade_nature(const RCall *k, int mat, const float *a, float t, int lv, guint32 *o);
 static inline guint32 foggy(float r, float g, float b, float t);

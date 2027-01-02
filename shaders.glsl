@@ -23,7 +23,7 @@ float fogOf(float t) { float q = t * uFog.w; return 1. - exp(-q * sqrt(q) * 1.6 
 vec3 foggy(vec3 c, float t) { return mix(min(c, 255.), uFog.rgb * 255., fogOf(t)); }
 //@tex
 vec2 pix() { return vec2(gl_FragCoord.x, uView.y - gl_FragCoord.y); }      // Bildpunkt mit y nach unten
-uniform sampler2DArray uTex, uLeaf, uLabel, uDecal;
+uniform sampler2DArray uTex, uLeaf, uDecal;
 uniform sampler2D uLight, uMix, uShade, uSky;
 vec4 smp(float t, vec2 uv, vec2 gx, vec2 gy) { return textureGrad(uTex, vec3(uv, t), gx * uMisc.y, gy * uMisc.y); }
 float grey(float t, vec2 uv, vec2 gx, vec2 gy) { return smp(t, uv, gx, gy).g * 1.9921875; }
@@ -60,7 +60,7 @@ void main() {
 // Material: Streulicht, Glanzpunkt, Spiegelung; Texturebene, Metall
 const vec3 MA[8] = vec3[8](vec3(1, .4, .1), vec3(.6, .9, .75), vec3(1, .1, .015), vec3(1, .5, .14), vec3(0), vec3(0), vec3(1, .3, .07), vec3(.4, 1.3, .8));
 const float MT[8] = float[8](8., 8., 7., 8., -1., -1., 8., -1.);
-vec3 shadeMesh(int m, vec3 n, vec3 p, vec3 dpx, vec3 dpy, vec3 c, float ao, vec3 rd, vec3 L, float hurt, vec3 glow) {
+vec3 shadeMesh(int m, vec3 n, vec3 p, vec3 dpx, vec3 dpy, vec3 c, float ao, vec3 rd, vec3 L, float hurt) {
     float rough = m == 6 ? 1.6 : m == 3 || m >= 20 ? .18 : .75; if (m >= 20) m = m == 20 ? 2 : 0;      // 20 = Haut und Stoff, 21 = glatter Lack
     float hu = hurt * 90.; if (m == 4 || m == 5) return c + hu;
     float il = 1. / length(rd), nv = max(0., -dot(n, rd) * il), dt = 1.; vec3 r = 2. * nv * n + rd * il, a = abs(n);
@@ -73,19 +73,14 @@ vec3 shadeMesh(int m, vec3 n, vec3 p, vec3 dpx, vec3 dpy, vec3 c, float ao, vec3
     float df = (.3 + .38 * nv + .4 * max(0., n.z) + .12 * max(0., -n.y)) * MA[m].x * ao * dt, fr = 1. - nv; fr *= fr; fr *= fr;
     float up = clamp((r.z + .15) * 1.4, 0., 1.), env = (.1 + .9 * up * up) * (MA[m].z + fr * (MA[m].z + .05)) * ao * dt, hl = pow(max(0., dot(r, vec3(.22, -.3, .93))), 32.); bool me = m == 1;
     float sp = (hl * MA[m].y * dt * ao + (me ? 0. : env)) * 200., mm = me ? env * 1.5 : 0.;
-    return (c * (df + mm) + sp) * L + hu * vec3(1, .8, .8) + glow * .34;
+    return (c * (df + mm) + sp) * L + hu * vec3(1, .8, .8);
 }
 //@mesh_fs
 in vec3 n, p, c; in float ao, dist; flat in int mat; out vec4 o;
-uniform vec4 uF; uniform vec2 uScHor; uniform vec3 uL; uniform float uHurt, uFogOn; uniform int uND; uniform vec4 uDu[3], uDv[3], uDn[3];      // w: Versatz, Versatz, Bildnummer
+uniform vec4 uF; uniform vec2 uScHor; uniform vec3 uL; uniform float uHurt, uFogOn;
 void main() {
-    vec2 q = pix(); float s = (q.x - uView.x * .5) / uScHor.x; vec3 rd = vec3(uF.xy + uF.zw * s, (uScHor.y - q.y) / uScHor.x), N = normalize(n), C = c, G = vec3(0), dpx = dFdx(p), dpy = dFdy(p);
-    for (int i = 0; i < uND; i++) {                                 // aufgesprühte Schrift
-        vec2 u = vec2(dot(uDu[i].xyz, p) + uDu[i].w, dot(uDv[i].xyz, p) + uDv[i].w), gx = vec2(dot(uDu[i].xyz, dpx), dot(uDv[i].xyz, dpx)), gy = vec2(dot(uDu[i].xyz, dpy), dot(uDv[i].xyz, dpy)); float fc = dot(N, uDn[i].xyz), k = uDn[i].w < 4. || uDn[i].w > 7. ? 320. / 768. : 1.;
-        if (fc < .2 || u.x <= 0. || u.y <= 0. || u.x >= 1. || u.y >= 1.) continue;
-        vec4 e = textureGrad(uLabel, vec3(u.x, u.y * k, uDn[i].w), gx * vec2(1, k), gy * vec2(1, k)) * min(1., (fc - .2) * 5.); C = C * (1. - e.a) + e.rgb * 255. * 1.12; G = G * (1. - e.a) + e.rgb * 255.;
-    }
-    vec3 r = shadeMesh(mat, N, p, dpx, dpy, C, ao, rd, uL, uHurt, G); if (uFogOn > .5 && dist > 3.) r = foggy(r, dist);
+    vec2 q = pix(); float s = (q.x - uView.x * .5) / uScHor.x; vec3 rd = vec3(uF.xy + uF.zw * s, (uScHor.y - q.y) / uScHor.x), N = normalize(n), dpx = dFdx(p), dpy = dFdy(p);
+    vec3 r = shadeMesh(mat, N, p, dpx, dpy, c, ao, rd, uL, uHurt); if (uFogOn > .5 && dist > 3.) r = foggy(r, dist);
     o = vec4(r / 255., 1);
 }
 //@prim_vs
@@ -131,7 +126,7 @@ void main() {
     vec3 N = normalize(n), a = abs(N); float nl = dot(N, sunL.xyz), am = ao, lamp = 0., d = 1., sn;
     if (mat < 8) {
         vec2 q = pix(); float s = (q.x - uView.x * .5) / uView.z; vec2 w = uAxes.xy + uAxes.zw * s; vec3 rd = vec3(w.x * inst.x + w.y * inst.y, -w.x * inst.y + w.y * inst.x, (uCam.w - q.y) / uView.z);
-        o = vec4(foggy(shadeMesh(mat, N, p, X, Y, c, ao, rd, uAmb.rgb + uSunC.rgb * .5, 0., vec3(0)), dist) / 255., 1); return;
+        o = vec4(foggy(shadeMesh(mat, N, p, X, Y, c, ao, rd, uAmb.rgb + uSunC.rgb * .5, 0.), dist) / 255., 1); return;
     }
     bool lx = a.x > a.y; vec3 S = lx ? P.yxz : P, SX = lx ? X.yxz : X, SY = lx ? Y.yxz : Y;      // S.x: waagerecht entlang der Fläche
     if (mat == 12) {                                                // Fels
