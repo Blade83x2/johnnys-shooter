@@ -70,4 +70,6 @@ Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Än
 | `netz`, `netzbombe`, `netzgruppen`, `ausfall` | echte Verbindungen zwischen mehreren Prozessen |
 | `karten`, `tempo`, `gpu` | Aussehen und Bildzeit; laufen einzeln, damit die Messung stimmt |
 
+Die Bilder der README stellt `bilder()` in `main.c` nach. Nach sichtbaren Änderungen `make bilder` ausführen; steht hinter einer Figur „VERDECKT“, passt ihr Platz in der Szene nicht mehr.
+
 Ohne Tonserver oder Grafikkarte werden die betroffenen Prüfungen übersprungen. Jeder Netzwerktest nutzt eigene Ports, derselbe Test darf aber nicht zweimal gleichzeitig laufen.

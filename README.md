@@ -143,6 +143,7 @@ Aufbau, Netzwerkprotokoll, Ton und Tests beschreibt [docs/ENTWICKLUNG.md](docs/E
 
 ```sh
 make test      # automatische Tests
+make bilder    # Bilder in docs/ neu aufnehmen (OpenGL 3.3, python3-pil)
 make models    # Modelle neu bauen (Blender, getestet mit 5.3, und zstd)
 make labels    # Schriftzüge und Blätter neu malen (python3-pil, python3-numpy, python3-scipy)
 make           # danach das Spiel neu bauen

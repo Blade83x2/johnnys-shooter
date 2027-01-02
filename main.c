@@ -4286,6 +4286,33 @@ static int soundtest(void) {
     for (int m = 0; m < NSM; m++) { int mode, ch; pa_simple *pa = audio_open(m, &mode, &ch); gboolean ok = pa && pa_simple_write(pa, b, 4096 * ch * 4, NULL) >= 0; TCHECK(ok, "%s: %d Kanäle geöffnet. %s %s", SMN[m], ch, snd_info[0], snd_info[1]); if (pa) pa_simple_free(pa); }
     return bad;
 }
+/* Bilder für die README (make bilder): gestellte Szenen in bester Qualität. Winkel und Abstand der Figuren gelten ab der Blickrichtung. */
+static int bilder(const char *dir) {
+    static const struct { const char *file; int map, rob, bots; gboolean teams; float x, y, yaw; struct { int fig, team; float a, d, turn; } b[5]; } SZ[] = {
+        {"kampf", MAP_HALL, RO_FRED, 2, FALSE, 8.5f, 8.5f, .1f, {{RO_CHRIS, 0, -.20f, 1.9f, .35f}, {RO_CLAUDIA, 0, .05f, 3.3f, -.3f}}},
+        {"wueste", MAP_DESERT, RO_JOHNNY, 2, FALSE, 9.5f, 9.5f, -.6f, {{RO_UENI, 0, -.38f, 2.3f, .4f}, {RO_ROSI, 0, -.13f, 3.0f, -.2f}}},
+        {"berge", MAP_HILLS, RO_ELFI, 2, FALSE, 12.3f, 5.6f, -.35f, {{RO_SCHNECK, 0, -.42f, 2.2f, .4f}, {RO_EIERMANN, 0, -.05f, 3.0f, -.3f}}},
+        {"insel", MAP_ISLAND, RO_RUDI, 2, FALSE, 4.6f, 10.6f, -.55f, {{RO_CLAUDIA, 0, -.02f, 2.6f, -.3f}, {RO_JOHNNY, 0, -.36f, 2.0f, .4f}}},
+        {"teams", MAP_HILLS, RO_JOHNNY, 4, TRUE, 6.4f, 4.6f, 1.0f, {{RO_RUDI, 1, -.36f, 1.7f, 2.7f}, {RO_ELFI, 2, -.15f, 3.0f, .1f}, {RO_EIERMANN, 2, .04f, 3.5f, -.1f}, {RO_ROSI, 1, .40f, 2.2f, 3.5f}}}};
+    if (!gl_offscreen()) { printf("Grafikkarte nicht nutzbar: %s\n", gpu_why); return 1; }
+    for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
+    gpu = TRUE; cfg_aa = 2; cfg_res = NRES - 1; g_strlcpy(pname[0], "Spieler", NAMELEN);
+    for (int q = 0; q < (int)G_N_ELEMENTS(SZ); q++) {
+        set_slots(SZ[q].bots, 0, FALSE); slot[0].team = SZ[q].teams; for (int i = 0; i < SZ[q].bots; i++) { slot[i + 1].fig = SZ[q].b[i].fig; slot[i + 1].team = SZ[q].b[i].team; }
+        cfg_rob = prob[0] = SZ[q].rob; cfg_map = SZ[q].map; started = captured = TRUE; page = 0; new_game(); now_t = 20; feed_t = 0;
+        P.x = SZ[q].x; P.y = SZ[q].y; P.yaw = SZ[q].yaw; P.pitch = -.02f; P.swap = P.walk = 0;
+        for (int i = 0; i < nbots; i++) {
+            Enemy *e = &bots[i]; const float a = P.yaw + SZ[q].b[i].a; e->x = P.x + cosf(a) * SZ[q].b[i].d; e->y = P.y + sinf(a) * SZ[q].b[i].d; e->yaw = a + PI + SZ[q].b[i].turn; e->vx = cosf(e->yaw) * 1.2f; e->vy = sinf(e->yaw) * 1.2f; e->walk = 1 + i * 1.3f; e->state = ST_COMBAT;
+            printf("%s: %s %s\n", SZ[q].file, ROB[foes[i]].name, blocked(e->x, e->y, .2f) || !clear_line(P.x, P.y, e->x, e->y) ? "VERDECKT" : "frei");
+        }
+        shot(dir, SZ[q].file, 1280, 720);
+    }
+    started = captured = FALSE; cfg_map = MAP_HILLS; cfg_rob = RO_FRED; page = 3; my_port = PORT_BASE; g_strlcpy(my_addr, "192.168.1.20", sizeof my_addr);
+    static const Slot T[MAXP] = {{SL_LAN, NROB, 1}, {SL_LAN, NROB, 1}, {SL_KI, RO_ROSI, 1}, {SL_KI, RO_EIERMANN, 2}, {SL_KI, NROB, 2}, {SL_LAN, NROB, 2}, {SL_OFF, NROB, 0}, {SL_OFF, NROB, 0}};
+    memcpy(slot, T, sizeof slot); sel = R_FIG + 3; focus = 3; shot(dir, "auswahl", 1280, 720);      // erstes Bild legt die Drehung fest
+    set_slots(1, 0, FALSE); cfg_map = MAP_ISLAND; new_game(); P.x = 15.6f; P.y = 6.4f; P.yaw = 1.9f; page = 1; tab = 0; sel = R_SMODE; int m, c; pa_simple *pa = audio_open(SM_AUTO, &m, &c); if (pa) pa_simple_free(pa);
+    shot(dir, "einstellungen", 1280, 720); return 0;
+}
 static int selftest(const char *dir, const char *part) {            // part: basis, ki0–ki2, netz, tempo oder NULL = alles
     int bad = 0;
     #define PART(n) (!part || !strcmp(part, n))
@@ -4514,6 +4541,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
             CHECK(!glGetError(), "Keine OpenGL-Fehler"); gpu = FALSE; cfg_aa = 1; cfg_res = 3; cfg_map = MAP_HALL; new_game();
         }
     }
+    if (part && !strcmp(part, "bilder")) return bilder(dir);
     if (part && !strcmp(part, "ton")) bad += soundtest();
     if (PART("netz")) bad += nettest(dir, 0);
     if (part && !strcmp(part, "netzbombe")) bad += nettest(dir, 1);
