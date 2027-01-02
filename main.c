@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-// JOHNNYS SHOOTER – Ego-Shooter gegen einen KI-Gegner. GTK 3 + Software-3D-Renderer.
+// JOHNNYS SHOOTER – Ego-Shooter gegen KI und Freunde im LAN. GTK 3, Bild per OpenGL (gpu.c) oder auf dem Prozessor.
 #include <gtk/gtk.h>
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
@@ -227,9 +227,13 @@ typedef struct { int id, pos; float l, r; } Voice;
 static Voice voices[24];
 static GMutex amx;
 static gboolean muted, audio_on;
+enum { V_STEP, V_SHOT, V_REST, NVOL };                              // Geräuschgruppen mit eigenem Regler
+static int cfg_snd[NVOL] = {100, 100, 100};                         // Prozent, zusätzlich zur Gesamtlautstärke
+static int snd_group(int id) { return id == S_STEP ? V_STEP : id == S_SHOT || id == S_ESHOT || id == S_PISTOL || id == S_SMG || id == S_SHOTGUN || id == S_SNIPER ? V_SHOT : V_REST; }
 /* Einstellungen */
 static const int RES[][2] = {{640, 360}, {960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}};
 #define NRES ((int)G_N_ELEMENTS(RES))
+static int cfg_mouse = 100;                                         // Mausgeschwindigkeit in Prozent
 static int cfg_vol = 80, cfg_res = 3, cfg_tex = 0, cfg_fov = 90, cfg_bri = 100, cfg_aa = 1;            // cfg_aa: 0 aus, 1 schnell (Kantenfilter), 2 maximal (vierfache Bildpunkte + Filter)
 static gboolean cfg_fps, fullscreen, cfg_gpu = TRUE;                // cfg_gpu: Bild auf der Grafikkarte rechnen
 static gboolean gpu, gpu_bad;                                       // gpu: dieses Bild entsteht mit OpenGL (gpu.c), gpu_bad: Grafikkarte nicht nutzbar
@@ -282,9 +286,10 @@ static gpointer audio_thread(gpointer d) {
         for (int v = 0; v < 24; v++) {
             Voice *q = &voices[v];
             if (q->id < 0) continue;
+            const float vol = cfg_snd[snd_group(q->id)] * .01f;
             for (int i = 0; i < N; i++) {
                 if (q->pos >= sndlen[q->id]) { q->id = -1; break; }
-                float s = snd[q->id][q->pos++];
+                float s = snd[q->id][q->pos++] * vol;
                 buf[i * 2] += s * q->l; buf[i * 2 + 1] += s * q->r;
             }
         }
@@ -348,9 +353,8 @@ static int eb_first(void) { int o = eb; eb = 0; return o; }
 #define P pl[me]                                                    // der eigene Spieler
 static char pname[MAXP][NAMELEN], feed[4][96]; static float feed_t, over_t; static int winner;
 static gboolean client;                                             // TRUE: spielt auf einem fremden Server
-static int cfg_ki = 1, cfg_max = MAXP, cfg_bots = 1, cfg_mode, cfg_team, cfg_bteam;      // LAN: Teilnehmer, davon Bots, 1 = Gruppen, eigene Gruppe und Gruppe der Bots (0 = automatisch)
-static gboolean hosting, restart, teams; static guint8 team[MAXP + MAXBOT], want[MAXP]; static int tscore[3];      // Gruppe je Teilnehmer: 0 = keine, 1 = Rot, 2 = Blau
-static const char *TN2[] = {"Automatisch", "Rot", "Blau"};
+static gboolean hosting, teams; static guint8 team[MAXP + MAXBOT]; static int tscore[3];      // Team je Teilnehmer: 0 = keins, 1 = Rot, 2 = Blau
+static const char *TN2[] = {"Kein Team", "Rot", "Blau"};
 static int home_diff;
 enum { RO_CHRIS, RO_FRED, RO_ELFI, RO_CLAUDIA, RO_EIERMANN, RO_UENI, RO_ROSI, RO_RUDI, RO_SCHNECK, RO_JOHNNY, NROB };
 static const struct { const char *file, *name, *text; float col[3], sh, hip; } ROB[NROB] = {   // col: Kleidung (im LAN Spielerfarbe), sh, hip: seitlicher Abstand von Schulter und Hüfte
@@ -359,7 +363,24 @@ static const struct { const char *file, *name, *text; float col[3], sh, hip; } R
     {"eiermann", "EierMann", "Der Hühnerkönig", {.68f, .07f, .12f}, .112f, .055f}, {"ueni", "Üni", "Der Photovoltaik-König", {.95f, .62f, .06f}, .118f, .052f},
     {"rosi", "Rosi", "Ganz in Rosa", {.95f, .28f, .55f}, .102f, .047f}, {"rudi", "Rudi", "Der Anwalt mit Aktenkoffer", {.17f, .2f, .3f}, .118f, .052f},
     {"schneck", "Schneckchen", "Lebt das Kiffer-Dasein", {.45f, .25f, .62f}, .114f, .052f}, {"johnny", "Johnny", "Herr der Dinge", {.1f, .3f, .2f}, .118f, .052f}};
-static int cfg_rob, cfg_foe = NROB, foes[MAXBOT]; static guint8 prob[MAXP];      // cfg_foe = NROB: Zufall; foes = Figur je Bot, prob = Figur je Spieler
+static int cfg_rob, foes[MAXBOT]; static guint8 prob[MAXP];         // foes = Figur je Bot, prob = Figur je Spieler
+/* Die acht Plätze einer Runde. Platz 0 ist der Gastgeber, ein Netzwerkspieler hat immer die Nummer seines Platzes.
+ * slot = Tabelle im Menü, live = laufende Runde; übernommen wird mit jeder neuen Runde. */
+enum { SL_OFF, SL_KI, SL_LAN };
+typedef struct { int kind, fig, team; } Slot;                       // fig: nur für die KI, NROB = Zufall
+static Slot slot[MAXP] = {{SL_LAN, NROB, 0}, {SL_KI, NROB, 0}, [2 ... MAXP - 1] = {SL_OFF, NROB, 0}}, live[MAXP] = {{SL_LAN, NROB, 0}, {SL_KI, NROB, 0}, [2 ... MAXP - 1] = {SL_OFF, NROB, 0}};
+static int slot_count(const Slot *s, int kind) { int n = 0; for (int i = 0; i < MAXP; i++) n += s[i].kind == kind; return n; }
+static gboolean slot_teams(const Slot *s) { for (int i = 0; i < MAXP; i++) if (s[i].kind && s[i].team) return TRUE; return FALSE; }
+static int bot_slot(int b) { for (int i = 1; i < MAXP; i++) if (live[i].kind == SL_KI && !b--) return i; return 0; }      // Platz des b-ten Bots
+static gboolean slots_differ(void) {                                // Tabelle geändert, seit die Runde läuft?
+    for (int i = 0; i < MAXP; i++) { const Slot *a = &slot[i], *b = &live[i]; if (a->kind != b->kind || (a->kind && a->team != b->team) || (a->kind == SL_KI && a->fig != b->fig)) return TRUE; }
+    return FALSE;
+}
+static gboolean slots_ok(void) {                                    // mindestens ein Platz, gegen den man kämpfen kann
+    for (int i = 1; i < MAXP; i++) if (slot[i].kind && !(slot[i].team && slot[i].team == slot[0].team)) return TRUE;
+    return FALSE;
+}
+static void take_slots(void);
 #define foe foes[eb]
 static void send_names(void);
 static char cfg_name[NAMELEN] = "Spieler", cfg_ip[NAMELEN] = "";
@@ -385,9 +406,10 @@ static Ent ent(int i) {
 }
 static int grp(int i) { return !teams ? 0 : is_ki(i) ? team[MAXP + i - KI] : i >= 0 && i < MAXP ? team[i] : 0; }
 static gboolean friends(int a, int b) { return a != b && grp(a) && grp(a) == grp(b); }
-static int win_at(void) { return teams ? 2 * WIN_FRAGS : WIN_FRAGS; }
+static int win_at(int i) { return grp(i) ? 2 * WIN_FRAGS : WIN_FRAGS; }
 static gboolean won(int i) { return winner == i || (teams && grp(i) && winner == WTEAM + grp(i)); }
 static gboolean lan(void);
+static gboolean many(void) { return lan() || nbots != 1 || teams; }      // mehr als ein Zweikampf: Rangliste und Namen zeigen
 static void set_capture(gboolean on);
 static void cfg_save(void);
 static Item items[32] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 2, 0}, {0, 0, 2, 0},      // Orte setzt set_grid()
@@ -417,7 +439,7 @@ static float spawns[16][2]; static int nspawn = 6;
 enum { K_W, K_A, K_S, K_D, K_SHIFT, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_USE, K_N };
 #define NSPAWN nspawn
 static gboolean keys[K_N], trigger, captured, started, over;
-static int diff = 1, page;                                          // page: 0 = Hauptmenü, 1 = Einstellungen, 2 = LAN
+static int diff = 1, page;                                          // page: 0 = Hauptmenü, 1 = Einstellungen, 2 = LAN, 3 = Spiel einrichten
 static const char *DN[] = {"Leicht", "Normal", "Schwer"};
 static float now_t;
 static float shake;
@@ -708,7 +730,7 @@ static int ray_players(float x, float y, float z0, float ca, float sa, float dz,
     int who = -1;
     EACH_ID(i) {
         Ent q = ent(i);
-        if (i == by || !q.alive || friends(i, by)) continue;        // durch die eigene Gruppe geht der Schuss hindurch
+        if (i == by || !q.alive || friends(i, by)) continue;        // durch das eigene Team geht der Schuss hindurch
         float al = (q.x - x) * ca + (q.y - y) * sa, pe = fabsf((q.x - x) * sa - (q.y - y) * ca), z = z0 + dz * al - q.z;
         if (al <= 0 || al >= *t) continue;
         gboolean hd = pe < .11f && z > .66f && z < .9f;
@@ -739,8 +761,8 @@ static int can_bomb(int i) {                                        // 1 = legen
 static void award(int who, int n) {
     if (!ent(who).active) return;
     int *f = is_ki(who) ? &bots[who - KI].frags : &pl[who].frags, g = grp(who), *t = g ? &tscore[g] : f;
-    *f = MAX(0, *f + n); if (g) *t = MAX(0, *t + n);                // in Gruppen zählt die gemeinsame Summe
-    if (*t >= win_at() && !over) { over = TRUE; winner = g ? WTEAM + g : who; over_t = 8; }
+    *f = MAX(0, *f + n); if (g) *t = MAX(0, *t + n);                // im Team zählt die gemeinsame Summe
+    if (*t >= win_at(who) && !over) { over = TRUE; winner = g ? WTEAM + g : who; over_t = 8; }
 }
 static void frag(int victim, int killer, int cause) {
     if (bomb.state == B_CARRY && bomb.who == victim) { bomb.state = B_LYING; bomb.who = NOONE; bomb.prog = 0; emit((Ev){.k = EV_BOMB, .a = victim, .b = 4}); }
@@ -837,7 +859,7 @@ static void update_bomb(float dt) {
 /* Auftrag der KI: 1 = Bombe holen, 2 = legen, 3 = entschärfen, 4 = in Sicherheit bringen */
 static int bomb_mission(void) {
     float d = hypotf(E.x - bomb.x, E.y - bomb.y);
-    gboolean own = bomb.who == EID || friends(EID, bomb.who), first = TRUE;      // first: kein Bot der eigenen Gruppe ist näher dran
+    gboolean own = bomb.who == EID || friends(EID, bomb.who), first = TRUE;      // first: kein Bot des eigenen Teams ist näher dran
     for (int i = 0; i < nbots; i++) if (friends(EID, KI + i) && bots[i].alive && hypotf(bots[i].x - bomb.x, bots[i].y - bomb.y) < d) first = FALSE;
     if (bomb.state == B_LYING && !first) return 0;
     if (bomb.state == B_LYING) { E.gx = bomb.x; E.gy = bomb.y; return 1; }
@@ -886,32 +908,14 @@ static void free_spot(int self, float *x, float *y) {
         if (X < 1 || Y < 1 || X > MW - 1 || Y > MH - 1 || blocked(X, Y, .25f) || !clear_wide(*x, *y, X, Y)) { X = *x; Y = *y; }
     }
 }
-/* ------------------------------------------------------------- Gruppen */
-static int team_size(int t, int skip) {
-    int n = 0; for (int i = 0; i < MAXP; i++) n += i != skip && pl[i].active && team[i] == t;
-    for (int i = 0; i < nbots; i++) n += MAXP + i != skip && team[MAXP + i] == t;
-    return n;
-}
-static void pick_team(int s) {                                      // s < MAXP: Spieler, sonst Bot s - MAXP
-    int t = team[s], wish = s < MAXP ? want[s] : cfg_bteam;
-    if (!teams) t = 0;
-    else if (wish) t = wish;
-    else {
-        int a = team_size(1, s), b = team_size(2, s);
-        if (!t) t = a > b ? 2 : 1;
-        else if (s >= MAXP && (t == 1 ? a > b : b > a)) t = 3 - t;  // Bots gleichen die Gruppen aus
-    }
-    if (t != team[s]) { team[s] = t; send_names(); }
-}
 static void spawn_enemy(void) {
-    if (teams || team[MAXP + eb]) pick_team(MAXP + eb);
-    int fr = E.frags, best = best_spawn(EID, 5), o = foe;
-    if (cfg_foe == NROB || eb) for (int k = 0; k < 50; k++) {       // mehrere Bots: lauter verschiedene Figuren
+    int fr = E.frags, best = best_spawn(EID, 5), o = foe, f = live[bot_slot(eb)].fig;
+    if (f == NROB) for (int k = 0; k < 50; k++) {                   // Zufall: möglichst lauter verschiedene Figuren
         foe = (int)(rnd() * NROB) % NROB; gboolean ok = TRUE; for (int i = 0; i < nbots; i++) if (i != eb && foes[i] == foe) ok = FALSE;
         if (ok) break;
-    } else foe = cfg_foe;
+    } else foe = f;
     if (foe != o) send_names();
-    E = (Enemy){.x = spawns[best][0], .y = spawns[best][1], .hp = 100, .mag = 16, .alive = TRUE, .strafe = 1, .frags = fr, .nades = 1 + diff, .nade_cd = 4};
+    E = (Enemy){.x = spawns[best][0], .y = spawns[best][1], .hp = 100, .mag = 16, .alive = TRUE, .strafe = 1, .target = NOONE, .frags = fr, .nades = 1 + diff, .nade_cd = 4};
     free_spot(EID, &E.x, &E.y); E.yaw = atan2f(MH / 2.f - E.y, MW / 2.f - E.x);
     random_goal(MW / 2.f, MH / 2.f, 7);
 }
@@ -1050,29 +1054,30 @@ static void update_enemy(float dt) {
 
 /* ------------------------------------------------------------- Spieler */
 static void spawn_player(int i) {
-    if (teams || team[i]) pick_team(i);
     int b = best_spawn(i, 4); float x = spawns[b][0], y = spawns[b][1]; free_spot(i, &x, &y);
     emit((Ev){.k = EV_SPAWN, .a = i, .b = pl[i].epoch + 1, .x = x, .y = y, .X = atan2f(MH / 2.f - y, MW / 2.f - x)});
 }
 static void send_names(void);
 static void feed_add(const char *fmt, ...);
-/* Nur Server: so viele Bots wie eingestellt; allein und ohne LAN-Spiel genau einer */
+/* Nur Server: so viele Bots, wie die laufende Runde KI-Plätze hat */
 static void sync_bots(gboolean spawn) {
-    int n = lan() ? MIN(cfg_bots, MAXP - 1 - nclients()) : 1, o = nbots, k = eb;
+    int n = slot_count(live, SL_KI), o = nbots, k = eb;
     while (nbots > n) {
         eb = nbots - 1;
         if (bomb.who == EID) { if (bomb.state == B_CARRY) { bomb.state = B_LYING; bomb.prog = 0; } bomb.who = NOONE; }
         E = (Enemy){0}; team[MAXP + eb] = 0; nbots--;
     }
-    while (nbots < n) { eb = nbots++; E = (Enemy){0}; foe = NROB - 1 - eb; team[MAXP + eb] = 0; if (spawn) spawn_enemy(); }
+    while (nbots < n) { eb = nbots++; E = (Enemy){0}; foe = NROB - 1 - eb; team[MAXP + eb] = live[bot_slot(eb)].team; if (spawn) spawn_enemy(); }
     eb = k < nbots ? k : 0; if (o != nbots) send_names();
 }
-static int round_size(void) { return size_for(hosting ? cfg_max : lan() ? 1 + nclients() + nbots : 2); }      // so groß wird die nächste Runde
+static int round_size(void) { return size_for(MAXP - slot_count(slot, SL_OFF)); }      // so groß wird die nächste Runde
 static void new_game(void) {
     if (!client) {
-        teams = lan() && cfg_mode; tscore[1] = tscore[2] = 0; memset(team, 0, sizeof team); sync_bots(FALSE); want[0] = cfg_team;
+        take_slots(); teams = slot_teams(live); tscore[1] = tscore[2] = 0; sync_bots(FALSE);
         if (started) pl[0].active = TRUE;
-        for (int k = 0; k < 2; k++) for (int i = 0; i < MAXP; i++) if (pl[i].active && (want[i] ? 0 : 1) == k) pick_team(i);      // erst alle mit Wunsch, dann der Rest
+        hosting = started && slot_count(live, SL_LAN) > 1;
+        for (int i = 0; i < MAXP; i++) team[i] = live[i].kind == SL_LAN ? live[i].team : 0;
+        for (int i = 0; i < nbots; i++) { const Slot *q = &live[bot_slot(i)]; team[MAXP + i] = q->team; if (q->fig < NROB) foes[i] = q->fig; }
     }
     if (!client) { int m = cfg_map < NMAP ? cfg_map : started ? (cur_map + 1 + (int)(rnd() * (NMAP - 1))) % NMAP : cur_map; map_size = round_size(); set_map(m); send_names(); }
     EACH_BOT { E.frags = 0; E.alive = FALSE; }
@@ -1091,7 +1096,8 @@ static const char *who_name(int i) {
     if (i == NOONE) return "Die Bombe";                             // ihr Leger hat das Spiel verlassen
     if (!is_ki(i)) return i >= 0 && i < MAXP && pname[i][0] ? pname[i] : "?";
     if (nbots < 2) return "KI";
-    g_snprintf(b[i - KI], sizeof b[0], "KI %s", ROB[foes[i - KI]].name); return b[i - KI];
+    int n = 1; for (int k = 0; k < i - KI; k++) n += foes[k] == foes[i - KI];      // gleiche Figur mehrfach: durchzählen
+    g_snprintf(b[i - KI], sizeof b[0], n > 1 ? "KI %s %d" : "KI %s", ROB[foes[i - KI]].name, n); return b[i - KI];
 }
 static void feed_add(const char *fmt, ...) {
     memmove(feed[1], feed[0], sizeof feed - sizeof feed[0]);
@@ -1331,7 +1337,6 @@ static void update_world(float dt) {
     for (int i = 0; i < NNADE; i++) if (nades[i].on && nades[i].fuse <= 0) {
         Nade n = nades[i]; explode(n.x, n.y, n.z, 2.4f, 115, n.by, C_NADE); nades[i].on = FALSE;
     }
-    if (teams && !lan()) { teams = FALSE; memset(team, 0, sizeof team); }      // alle Gäste sind gegangen
     sync_bots(TRUE);
     EACH_BOT if (!over) update_enemy(dt);
     update_bomb(dt);
@@ -1360,10 +1365,10 @@ static void update(float dt) {
  * Rahmen: u16 Länge (Typ + Nutzdaten), u8 Typ, Nutzdaten fester Größe. Alles Empfangene wird geprüft. */
 #define PORT_BASE 45454
 #define NPORTS 4
-#define PROTO 8
+#define PROTO 9
 #define MAGIC 0x4E484F4Au
-enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, C_TEAM, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
-typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;      // rob: untere 4 Bit Figur, obere 4 Bit gewünschte Gruppe
+enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
+typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;
 typedef struct { guint8 epoch, weapon, need, flags; float x, y, z, vx, vy, yaw, pitch; } PACKED MState;
 typedef struct { guint8 epoch, weapon; float yaw, dz; } PACKED MShot;
 typedef struct { guint8 id; } PACKED MId;
@@ -1384,7 +1389,7 @@ static Found found[4];
 static int humans(void) { int n = 0; for (int i = 0; i < MAXP; i++) n += pl[i].active; return n; }
 static int nclients(void) { int n = 0; for (int i = 0; i < NCONN; i++) n += conns[i].fd >= 0 && conns[i].id > 0; return n; }
 static gboolean lan(void) { return client || hosting || nclients() > 0; }
-static int seats(void) { return cfg_max - cfg_bots; }               // Plätze für Menschen, Gastgeber eingeschlossen
+static int seats(void) { return slot_count(live, SL_LAN); }         // Plätze für Menschen, Gastgeber eingeschlossen
 static gboolean fin(const float *f, int n) {                        // isfinite() ist unter -ffast-math wirkungslos
     for (int i = 0; i < n; i++) { guint32 u; memcpy(&u, f + i, 4); if ((u & 0x7f800000) == 0x7f800000) return FALSE; }
     return TRUE;
@@ -1423,8 +1428,6 @@ static void to_all(guint8 type, const void *p, int len) { for (int i = 0; i < NC
 static void net_broadcast_event(const Ev *e) { if (!client) to_all(S_EVENT, e, sizeof *e); }
 static void send_names(void) { MNames m = {0}; memcpy(m.n, pname, sizeof m.n); memcpy(m.rob, prob, sizeof m.rob); for (int i = 0; i < MAXBOT; i++) m.bot[i] = foes[i]; memcpy(m.team, team, sizeof team); m.teams = teams; m.map = cur_map; m.size = cur_size; m.nberry = nberry; for (int i = 0; i < nberry; i++) { m.berry[i][0] = berry[i].x * 1000 + .5f; m.berry[i][1] = berry[i].y * 1000 + .5f; } to_all(S_NAMES, &m, sizeof m); }
 static void net_send_shot(float a, float dz) { MShot m = {P.epoch, P.weapon, a, dz}; conn_send(&up, C_SHOT, &m, sizeof m); }
-
-static void net_send_team(void) { MId m = {cfg_team}; conn_send(&up, C_TEAM, &m, sizeof m); }
 static void net_send_throw(void) { MShot m = {P.epoch, 0, P.yaw, P.pitch}; conn_send(&up, C_THROW, &m, sizeof m); }
 
 static void drop_client(Conn *c) {
@@ -1432,7 +1435,12 @@ static void drop_client(Conn *c) {
     if (id > 0) {
         if (bomb.state == B_CARRY && bomb.who == id) { bomb.state = B_LYING; bomb.who = NOONE; bomb.prog = 0; }
         if (bomb.who == id) bomb.who = NOONE;
-        pl[id].active = pl[id].alive = FALSE; emit((Ev){.k = EV_LEAVE, .a = id}); team[id] = want[id] = 0; EACH_BOT if (E.target == id) { E.sees = FALSE; E.aware = 0; } }
+        pl[id].active = pl[id].alive = FALSE; emit((Ev){.k = EV_LEAVE, .a = id}); team[id] = 0; EACH_BOT if (E.target == id) { E.sees = FALSE; E.aware = 0; } }
+}
+/* Tabelle aus dem Menü für die neue Runde übernehmen; wessen Platz es nicht mehr gibt, der muss gehen */
+static void take_slots(void) {
+    memcpy(live, slot, sizeof live);
+    for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0 && conns[i].id > 0 && live[conns[i].id].kind != SL_LAN) { MId r = {4}; conn_send(&conns[i], S_REJECT, &r, sizeof r); drop_client(&conns[i]); }
 }
 /* --- Nachrichten beim Server */
 static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
@@ -1442,11 +1450,11 @@ static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
         MId r = {0};
         if (m.magic != MAGIC) return FALSE;
         if (m.ver != PROTO) r.id = 1; else if (client || up.fd >= 0) r.id = 2;
-        int id = 0; for (int i = 1; i < MAXP && !id; i++) if (!pl[i].active) id = i;
-        if (!r.id && (!id || 1 + nclients() >= seats())) r.id = 3;
+        gboolean fresh = over || (!started && nclients() == 0); if (fresh && !r.id) take_slots();
+        int id = 0; for (int i = 1; i < MAXP && !id; i++) if (live[i].kind == SL_LAN && !pl[i].active) id = i;
+        if (!r.id && !id) r.id = 3;
         if (r.id) { conn_send(c, S_REJECT, &r, sizeof r); return FALSE; }
-        gboolean fresh = over || ((!started || (cfg_mode && !teams)) && nclients() == 0);
-        c->id = id; clean_name(pname[id], m.name); prob[id] = (m.rob & 15) < NROB ? m.rob & 15 : 0; want[id] = m.rob >> 4 < 3 ? m.rob >> 4 : 0; team[id] = 0;
+        c->id = id; clean_name(pname[id], m.name); prob[id] = (m.rob & 15) < NROB ? m.rob & 15 : 0; team[id] = live[id].team;
         for (int i = 0; i < MAXP; i++) if (i != id && (i == 0 || pl[i].active) && !strcmp(pname[i], pname[id])) {
             char b[NAMELEN + 8]; g_snprintf(b, sizeof b, "%.18s %d", pname[id], id + 1); clean_name(pname[id], b); break;
         }
@@ -1467,7 +1475,6 @@ static gboolean on_server_msg(Conn *c, guint8 type, const guint8 *d, int len) {
         q->need = m.need; q->reload = m.flags & 1 ? .5f : 0; q->use = m.flags >> 1 & 1;
         return TRUE;
     }
-    if (type == C_TEAM && len == 1) { want[c->id] = MIN(d[0], 2); return TRUE; }      // gilt ab dem nächsten Einstieg
     if (type == C_THROW && len == sizeof(MShot)) {
         MShot m; memcpy(&m, d, sizeof m);
         if (!fin_at(&m, offsetof(MShot, yaw), 2)) return FALSE;
@@ -1495,8 +1502,8 @@ static void leave_server(const char *why) {
 }
 static gboolean on_client_msg(guint8 type, const guint8 *d, int len) {
     if (type == S_REJECT && len == 1) {
-        static const char *W[] = {"Abgelehnt", "Der Server hat eine andere Spielversion", "Der Rechner spielt gerade selbst auf einem anderen Server", "Der Server ist voll"};
-        leave_server(W[d[0] < 4 ? d[0] : 0]); return TRUE;
+        static const char *W[] = {"Abgelehnt", "Der Server hat eine andere Spielversion", "Der Rechner spielt gerade selbst auf einem anderen Server", "Dort ist kein Netzwerk-Platz frei", "Der Gastgeber hat deinen Platz geschlossen"};
+        leave_server(W[d[0] < 5 ? d[0] : 0]); return TRUE;
     }
     if (type == S_WELCOME && len == 1 && !client) {
         if (d[0] == 0 || d[0] >= MAXP) return FALSE;
@@ -1625,8 +1632,8 @@ static void net_discovery(void) {
     for (int i = 0; dfd >= 0 && i < 32; i++, al = sizeof a) {
         ssize_t n = recvfrom(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, &al);
         if (n < 0) break;
-        if (n != sizeof q || q.magic != MAGIC || q.reply || q.inst == inst || client || up.fd >= 0) continue;
-        q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = 1 + nclients(), .max = seats(), .bots = cfg_bots, .teams = cfg_mode, .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
+        if (n != sizeof q || q.magic != MAGIC || q.reply || q.inst == inst || client || up.fd >= 0 || seats() < 2) continue;      // ohne Netzwerk-Platz nicht in der Suche auftauchen
+        q = (Disc){.magic = MAGIC, .ver = PROTO, .reply = 1, .players = 1 + nclients(), .max = seats(), .bots = slot_count(live, SL_KI), .teams = slot_teams(live), .inst = inst, .port = my_port}; memcpy(q.name, pname[0], NAMELEN);
         sendto(dfd, &q, sizeof q, MSG_DONTWAIT, (void *)&a, al);
     }
     for (int i = 0; qfd >= 0 && i < 32; i++, al = sizeof a) {
@@ -1660,7 +1667,7 @@ static void net_poll(void) {
         if (poll(&p, 1, 0) > 0) {
             int e = 0; socklen_t l = sizeof e; getsockopt(up.fd, SOL_SOCKET, SO_ERROR, &e, &l);
             if (e) { leave_server(e == ECONNREFUSED ? "Dort läuft kein Spiel" : "Server nicht erreichbar"); return; }
-            up.connecting = FALSE; MHello m = {.magic = MAGIC, .ver = PROTO, .rob = cfg_rob | cfg_team << 4}; g_strlcpy(m.name, cfg_name, NAMELEN); conn_send(&up, C_HELLO, &m, sizeof m);
+            up.connecting = FALSE; MHello m = {.magic = MAGIC, .ver = PROTO, .rob = cfg_rob}; g_strlcpy(m.name, cfg_name, NAMELEN); conn_send(&up, C_HELLO, &m, sizeof m);
         } else if (t - up.since > 5 * G_USEC_PER_SEC) { leave_server("Keine Antwort – IP und Firewall des Servers prüfen"); return; }
     } else {
         conn_read(&up); if (up.fd < 0) return;
@@ -2878,7 +2885,7 @@ static void draw_bot(const Bot *q) {
     draw_gun(q->gun, &gun, &f);
     if (q->flash > 0) add_glow(&f, xf_pt(&gun, v3(WP[q->gun].muz + .05f, 0, .02f)), .16f);
 }
-/* Farbe eines Teilnehmers: Gruppe, sonst Spielerfarbe oder Kleidung des Bots */
+/* Farbe eines Teilnehmers: Team, sonst Spielerfarbe oder Kleidung des Bots */
 static const float *pcol(int i) {
     static const float TC[3][3] = {{0}, {.9f, .13f, .1f}, {.12f, .38f, 1}};
     return grp(i) ? TC[grp(i)] : is_ki(i) ? ROB[foes[i - KI]].col : PCOL[i];
@@ -3086,7 +3093,7 @@ static void draw_weapon(void) {
     if (GUN[g].mag >= 0) draw_mesh(GUN[g].mag, &mm, &f, WHITE3, WHITE3);
     if (GUN[g].move >= 0) draw_mesh(GUN[g].move, &mo, &f, WHITE3, WHITE3);
     if (g == W_SNIPER && mv.x < 0) { mr = xf_shift(mr, v3(.04f + mv.x, .035f, .05f)); }                // rechte Hand am Verschluss
-    const float *tc = lan() ? pcol(me) : ROB[cfg_rob].col;
+    const float *tc = lan() || teams ? pcol(me) : ROB[cfg_rob].col;
     static const V3 EL[2] = {{-.36f, .13f, -.26f}, {-.42f, -.18f, -.19f}}, WR[2] = {{-.078f, .028f, -.108f}, {-.078f, -.025f, -.062f}};
     for (int i = 0; i < 2; i++) {                                   // Hände und Unterarme der eigenen Figur
         const Xf *hx = i ? &ml : &mr; Xf a = xf_limb(EL[i], WR[i], .132f, v3(.3f, 0, -1), i ? -1 : 1); a.x = vmul(a.x, 1.1f); a.y = vmul(a.y, 1.1f); a = xf_mul(hx, &a);
@@ -3095,30 +3102,35 @@ static void draw_weapon(void) {
     if (P.flash > 0) add_glow(&f, xf_pt(&m, v3(w->muz + .04f, 0, .025f)), (g == W_SHOTGUN || g == W_SNIPER ? .32f : g == W_SMG ? .15f : .22f) * k);
     SC = sc;
 }
-/* Auswahlbildschirm: zwei Drehteller, links die eigene Figur, rechts der Gegner */
-static double select_t;                                             // Drehung beginnt beim Öffnen von vorn
+/* Spiel einrichten: rechts ein Drehteller mit der Figur des gewählten Platzes. Lage wie in shaders.glsl (select_fs) */
+#define SEL_X 290                                                   // Mitte und Standhöhe im 720er-Raster
+#define SEL_Y 430
+static double select_t;                                             // Drehung beginnt bei jeder neuen Figur von vorn
+static int focus;                                                   // gewählte Zeile der Tabelle
+static int focus_fig(void) {                                        // -1 = niemand zu zeigen
+    const Slot *q = &slot[focus]; if (!focus) return cfg_rob;
+    if (q->kind == SL_KI) return q->fig < NROB ? q->fig : (int)(g_get_monotonic_time() / 1200000 % NROB);      // Zufall: alle im Wechsel
+    return q->kind == SL_LAN && live[focus].kind == SL_LAN && pl[focus].active ? prob[focus] : -1;
+}
 static void render_select(void) {
-    static int shown = -1; static double last; double now = g_get_monotonic_time() / 1e6; if (now - last > .3 || shown != cfg_rob) select_t = now; last = now; shown = cfg_rob;
-    float u = fminf(H / 720.f, W / 900.f), top = (H - 720 * u) / 2, foot = top + 472 * u, px = 345 * u; double t = g_get_monotonic_time() / 1e6;
+    static int shown = -1; static double last; double now = g_get_monotonic_time() / 1e6; const int r = focus_fig(), key = focus * 64 + (focus && slot[focus].kind == SL_KI ? slot[focus].fig : r + 1); if (now - last > .3 || shown != key) select_t = now; last = now; shown = key;
+    float u = fminf(H / 720.f, W / 900.f), top = (H - 720 * u) / 2, foot = top + SEL_Y * u, px = 320 * u;
     if (gpu) gl_select(); else
     #pragma omp parallel for schedule(static) num_threads(nth)
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-        float v = (float)y / H, k = 10 + 16 * v, gl = 0, rim = 0;
-        for (int s = -1; s <= 1; s += 2) {
-            float dx = (x - W * .5f - s * 205 * u) / (150 * u), dy = (y - foot) / (30 * u), d = sqrtf(dx * dx + dy * dy), hy = (y - foot + 170 * u) / (300 * u), h = dx * dx * .55f + hy * hy;
-            gl += expf(-h * 2.2f) * 34; rim += expf(-(d - 1) * (d - 1) * 380) * 150; if (d < 1) gl += 16;
-        }
+        float v = (float)y / H, k = 10 + 16 * v;
+        float dx = (x - W * .5f - SEL_X * u) / (150 * u), dy = (y - foot) / (30 * u), d = sqrtf(dx * dx + dy * dy), hy = (y - foot + 170 * u) / (300 * u), h = dx * dx * .55f + hy * hy;
+        float gl = expf(-h * 2.2f) * 34 + (d < 1 ? 16 : 0), rim = expf(-(d - 1) * (d - 1) * 380) * 150;
         float n = ((x * 73856093u ^ y * 19349663u) * 2654435761u >> 24) / 256.f;                                       // Rauschen gegen Farbstufen
         fb[y * stride + x] = pack(k * .7f + gl * .55f + rim * .2f + n, k + gl * .8f + rim * .8f + n, k * 1.35f + gl + rim + n); zb[y * W + x] = 1e9f;
     }
+    if (r < 0) return;
     studio = TRUE; flashl = 0; cfx = 1; cfy = 0; crx = 0; cry = 1; cx0 = cy0 = 0; cz0 = .5f; SC = px * 3; HOR = foot - .5f * px;
-    static const float ec[2][3] = {{.2f, .85f, 1}, {1, .14f, .08f}};
-    for (int s = 0; s < 2; s++) {
-        int r = s ? (cfg_foe == NROB ? (int)(t / 1.2) % NROB : cfg_foe) : cfg_rob;     // Zufall: alle im Wechsel
-        draw_bot(&(Bot){.gun = W_RIFLE, .x = 3, .y = (s ? 205 : -205) * u / px, .yaw = PI + (s ? .45f : -.45f) + (s ? -1 : 1) * fmod((t - select_t) * .7, 2 * PI), .eye = ec[s], .body = ROB[r].col, .rob = r});
-    }
+    static const float ec[2][3] = {{.2f, .85f, 1}, {1, .14f, .08f}}; const gboolean ki = focus && slot[focus].kind == SL_KI;
+    draw_bot(&(Bot){.gun = W_RIFLE, .x = 3, .y = SEL_X * u / px, .yaw = PI + .45f - fmod((now - select_t) * .7, 2 * PI), .eye = ec[ki], .body = ROB[r].col, .rob = r});
     flush_meshes(); studio = FALSE;
 }
+
 /* Kantenglättung nach dem FXAA-Verfahren. Zusätzlich hilft die Tiefe: Auf einer ebenen Fläche ist 1/z linear, eine
  * Krümmung verrät also echte Kanten. Nur dort wird schon bei wenig Kontrast geglättet, die Texturen bleiben scharf. */
 static inline int luma(guint32 c) { return (c >> 16 & 255) * 5 + (c >> 8 & 255) * 9 + (c & 255) * 2; }
@@ -3204,35 +3216,76 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
     cairo_set_source_rgba(c, r, g, b, a); cairo_move_to(c, x, y); cairo_show_text(c, t);
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
-enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, R_SLOT, M_START = R_SLOT + MAXP - 1, M_ROBOT, R_ROB, R_FOE, R_AA, R_MAP, R_GPU, R_MAX, R_MODE, R_GRP, R_BGRP, M_HOSTP, M_HOST, M_HEND };
+#define NTAB 4                                                      // Reiter: Audio, Grafik, Tasten-Steuerung, Maus
+enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, M_START, M_ROBOT, R_ROB, R_AA, R_MAP, R_GPU, M_HOSTP, M_HEND,
+    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
-static Hit hits[28]; static int nhits, sel = M_PLAY, drag, edit;
+static Hit hits[48]; static int nhits, sel = M_PLAY, drag, edit;
+static int tab, grab;                                               // tab: Reiter der Einstellungen, grab: Aktion + 1, die auf ihre neue Taste wartet
 static gint64 menu_lock;
 static char *cfg_path;
 static void menu_action(int id);
 static void apply_fullscreen(void);
 
+/* Tastenbelegung. Gespeichert wird der Tastenwert ohne Umschalt, damit eine Taste beim Rennen dieselbe bleibt. */
+enum { A_FWD, A_BACK, A_LEFT, A_RIGHT, A_RUN, A_JUMP, A_SHOOT, A_USE, A_NADE, A_RELOAD, A_LAST, A_MUTE, A_FULL, NACT };
+static const struct { const char *name, *file; guint key; } ACT[NACT] = {
+    {"Vorwärts", "vorwaerts", GDK_KEY_w}, {"Rückwärts", "rueckwaerts", GDK_KEY_s}, {"Nach links", "links", GDK_KEY_a}, {"Nach rechts", "rechts", GDK_KEY_d},
+    {"Rennen", "rennen", GDK_KEY_Shift_L}, {"Springen", "springen", GDK_KEY_space}, {"Schießen", "schiessen", GDK_KEY_Control_L}, {"Bombe legen", "bombe", GDK_KEY_e},
+    {"Granate", "granate", GDK_KEY_g}, {"Nachladen", "nachladen", GDK_KEY_r}, {"Letzte Waffe", "letzte_waffe", GDK_KEY_q}, {"Ton an/aus", "ton", GDK_KEY_m}, {"Vollbild", "vollbild", GDK_KEY_F11}};
+static guint keymap[NACT] = {GDK_KEY_w, GDK_KEY_s, GDK_KEY_a, GDK_KEY_d, GDK_KEY_Shift_L, GDK_KEY_space, GDK_KEY_Control_L, GDK_KEY_e, GDK_KEY_g, GDK_KEY_r, GDK_KEY_q, GDK_KEY_m, GDK_KEY_F11};
+static char key_msg[96];
+static guint key_norm(guint k) {                                    // linke und rechte Sondertaste gelten gleich
+    k = gdk_keyval_to_lower(k);
+    return k == GDK_KEY_Shift_R ? GDK_KEY_Shift_L : k == GDK_KEY_Control_R ? GDK_KEY_Control_L : k == GDK_KEY_ISO_Left_Tab ? GDK_KEY_Tab : k;
+}
+static gboolean key_fixed(guint k) { return !k || k == GDK_KEY_VoidSymbol || k == GDK_KEY_Escape || (k >= GDK_KEY_1 && k <= GDK_KEY_5) || (k >= GDK_KEY_Left && k <= GDK_KEY_Down); }
+static int action_of(guint k) { for (int i = 0; i < NACT; i++) if (keymap[i] == k) return i; return -1; }
+static const char *key_label(guint k) {
+    static char b[4][24]; static int n; char *o = b[n = (n + 1) % 4];
+    static const struct { guint k; const char *n; } N[] = {{GDK_KEY_space, "Leertaste"}, {GDK_KEY_Shift_L, "Umschalt"}, {GDK_KEY_Control_L, "Strg"}, {GDK_KEY_Alt_L, "Alt"}, {GDK_KEY_ISO_Level3_Shift, "AltGr"}, {GDK_KEY_Tab, "Tab"},
+        {GDK_KEY_Return, "Eingabe"}, {GDK_KEY_BackSpace, "Rücktaste"}, {GDK_KEY_Delete, "Entf"}, {GDK_KEY_Insert, "Einfg"}, {GDK_KEY_Home, "Pos1"}, {GDK_KEY_End, "Ende"}, {GDK_KEY_Page_Up, "Bild auf"}, {GDK_KEY_Page_Down, "Bild ab"}, {GDK_KEY_Caps_Lock, "Feststell"}};
+    for (int i = 0; i < (int)G_N_ELEMENTS(N); i++) if (N[i].k == k) return N[i].n;
+    gunichar c = gdk_keyval_to_unicode(k); const char *t = gdk_keyval_name(k);
+    if (c && g_unichar_isgraph(c) && !(k >= GDK_KEY_KP_Space && k <= GDK_KEY_KP_9)) o[g_unichar_to_utf8(c == 0xdf ? c : g_unichar_toupper(c), o)] = 0; else g_strlcpy(o, t ? t : "?", sizeof b[0]);
+    return o;
+}
+static void keys_reset(void) { for (int i = 0; i < NACT; i++) keymap[i] = ACT[i].key; key_msg[0] = 0; }
+static void cfg_save(void);
+static void grab_key(guint k) {                                     // neue Taste für die wartende Aktion; ist sie vergeben, tauschen beide
+    int a = grab - 1, o = action_of(k); grab = 0; key_msg[0] = 0;
+    if (k == GDK_KEY_Escape) return;
+    if (key_fixed(k)) { g_snprintf(key_msg, sizeof key_msg, "Diese Taste ist fest belegt, nimm bitte eine andere."); return; }
+    if (o >= 0 && o != a) { keymap[o] = keymap[a]; g_snprintf(key_msg, sizeof key_msg, "%s liegt jetzt auf %s.", ACT[o].name, key_label(keymap[o])); }
+    keymap[a] = k; cfg_save();
+}
 static int *slider(int id, int *mn, int *mx, int *step) {
     *step = 5;
+    if (id >= R_SND && id < R_SND + NVOL) { *step = 10; *mn = 0; *mx = 200; return &cfg_snd[id - R_SND]; }
     switch (id) {
     case R_VOL: *mn = 0; *mx = 100; return &cfg_vol;
     case R_FOV: *mn = 70; *mx = 110; return &cfg_fov;
     case R_BRI: *mn = 50; *mx = 150; return &cfg_bri;
+    case R_MOUSE: *mn = 10; *mx = 300; return &cfg_mouse;
     default: return NULL;
     }
 }
-static void slots_fit(void);
+static const char *SNDK[NVOL] = {"laufen", "schuesse", "uebrige"};
 static void cfg_save(void) {
     if (!cfg_path) return;
     GKeyFile *k = g_key_file_new(); GError *e = NULL;
     g_key_file_set_boolean(k, "Sound", "an", !muted); g_key_file_set_integer(k, "Sound", "lautstaerke", cfg_vol);
+    for (int i = 0; i < NVOL; i++) g_key_file_set_integer(k, "Sound", SNDK[i], cfg_snd[i]);
     g_key_file_set_integer(k, "Grafik", "aufloesung", cfg_res); g_key_file_set_integer(k, "Grafik", "texturqualitaet", cfg_tex);
     g_key_file_set_integer(k, "Grafik", "sichtfeld", cfg_fov); g_key_file_set_integer(k, "Grafik", "helligkeit", cfg_bri); g_key_file_set_integer(k, "Grafik", "kantenglaettung", cfg_aa);
     g_key_file_set_boolean(k, "Grafik", "vollbild", fullscreen); g_key_file_set_boolean(k, "Grafik", "bildrate", cfg_fps); g_key_file_set_boolean(k, "Grafik", "gpu", cfg_gpu);
     g_key_file_set_integer(k, "Spiel", "schwierigkeit", client ? home_diff : diff);
-    g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "gegner", cfg_foe); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
-    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip); g_key_file_set_integer(k, "LAN", "teilnehmer", cfg_max); g_key_file_set_integer(k, "LAN", "bots", cfg_bots); slots_fit(); g_key_file_set_integer(k, "LAN", "plaetze", cfg_ki);
-    g_key_file_set_boolean(k, "LAN", "gruppen", cfg_mode); g_key_file_set_integer(k, "LAN", "gruppe", cfg_team); g_key_file_set_integer(k, "LAN", "botgruppe", cfg_bteam);
+    g_key_file_set_integer(k, "Spiel", "roboter", cfg_rob); g_key_file_set_integer(k, "Spiel", "karte", cfg_map);
+    g_key_file_set_string(k, "LAN", "name", cfg_name); g_key_file_set_string(k, "LAN", "ip", cfg_ip);
+    { int v[3][MAXP]; for (int i = 0; i < MAXP; i++) { v[0][i] = slot[i].kind; v[1][i] = slot[i].fig; v[2][i] = slot[i].team; }
+      g_key_file_set_integer_list(k, "Plaetze", "typ", v[0], MAXP); g_key_file_set_integer_list(k, "Plaetze", "figur", v[1], MAXP); g_key_file_set_integer_list(k, "Plaetze", "team", v[2], MAXP); }
+    g_key_file_set_integer(k, "Maus", "geschwindigkeit", cfg_mouse);
+    for (int i = 0; i < NACT; i++) g_key_file_set_string(k, "Tasten", ACT[i].file, gdk_keyval_name(keymap[i]));
     char *d = g_path_get_dirname(cfg_path); g_mkdir_with_parents(d, 0755); g_free(d);
     if (!g_key_file_save_to_file(k, cfg_path, &e)) { g_printerr("Einstellungen nicht gespeichert: %s\n", e->message); g_error_free(e); }
     g_key_file_free(k);
@@ -3247,21 +3300,33 @@ static gboolean cfg_bool(GKeyFile *k, const char *g, const char *n, gboolean def
     if (e) { g_error_free(e); return def; }
     return v;
 }
+static void cfg_list(GKeyFile *k, const char *n, int *v, int mx) {    // acht Zahlen; fehlt oder stimmt etwas nicht, bleibt v unverändert
+    gsize l = 0; int *q = g_key_file_get_integer_list(k, "Plaetze", n, &l, NULL);
+    if (q && l == MAXP) for (int i = 0; i < MAXP; i++) v[i] = CLAMP(q[i], 0, mx);
+    g_free(q);
+}
 static void cfg_load(void) {
     GKeyFile *k = g_key_file_new();
     if (g_key_file_load_from_file(k, cfg_path, G_KEY_FILE_NONE, NULL)) {
-        muted = !cfg_bool(k, "Sound", "an", TRUE); cfg_vol = cfg_int(k, "Sound", "lautstaerke", cfg_vol, 0, 100);
+        muted = !cfg_bool(k, "Sound", "an", TRUE); cfg_vol = cfg_int(k, "Sound", "lautstaerke", cfg_vol, 0, 100); for (int i = 0; i < NVOL; i++) cfg_snd[i] = cfg_int(k, "Sound", SNDK[i], cfg_snd[i], 0, 200);
+        cfg_mouse = cfg_int(k, "Maus", "geschwindigkeit", cfg_mouse, 10, 300);
         cfg_res = cfg_int(k, "Grafik", "aufloesung", cfg_res, 0, NRES - 1); cfg_tex = cfg_int(k, "Grafik", "texturqualitaet", cfg_tex, 0, 3);
         cfg_fov = cfg_int(k, "Grafik", "sichtfeld", cfg_fov, 70, 110); cfg_bri = cfg_int(k, "Grafik", "helligkeit", cfg_bri, 50, 150); cfg_aa = cfg_int(k, "Grafik", "kantenglaettung", cfg_aa, 0, 2);
         fullscreen = cfg_bool(k, "Grafik", "vollbild", FALSE); cfg_fps = cfg_bool(k, "Grafik", "bildrate", FALSE); cfg_gpu = cfg_bool(k, "Grafik", "gpu", TRUE);
-        cfg_max = cfg_int(k, "LAN", "teilnehmer", cfg_max, 2, MAXP); cfg_bots = cfg_int(k, "LAN", "bots", cfg_bool(k, "LAN", "ki", TRUE), 0, cfg_max - 1);      // „ki“ stammt aus älteren Versionen
-        cfg_ki = cfg_int(k, "LAN", "plaetze", 0, 0, 127); slots_fit();
-        cfg_mode = cfg_bool(k, "LAN", "gruppen", FALSE); cfg_team = cfg_int(k, "LAN", "gruppe", 0, 0, 2); cfg_bteam = cfg_int(k, "LAN", "botgruppe", 0, 0, 2);
+        slot[1].fig = cfg_int(k, "Spiel", "gegner", slot[1].fig, 0, NROB);      // „gegner“ stammt aus älteren Versionen
+        { int v[3][MAXP]; for (int i = 0; i < MAXP; i++) { v[0][i] = slot[i].kind; v[1][i] = slot[i].fig; v[2][i] = slot[i].team; }
+          cfg_list(k, "typ", v[0], SL_LAN); cfg_list(k, "figur", v[1], NROB); cfg_list(k, "team", v[2], 2); v[0][0] = SL_LAN;
+          for (int i = 0; i < MAXP; i++) slot[i] = (Slot){v[0][i], v[1][i], v[2][i]};
+          if (!started && !client && !nclients()) memcpy(live, slot, sizeof live); }
+        { gboolean ok = TRUE;
+          for (int i = 0; i < NACT; i++) { char *t = g_key_file_get_string(k, "Tasten", ACT[i].file, NULL); keymap[i] = t ? key_norm(gdk_keyval_from_name(t)) : ACT[i].key; g_free(t); }
+          for (int i = 0; i < NACT; i++) ok &= !key_fixed(keymap[i]) && action_of(keymap[i]) == i;      // jede Taste nur einmal
+          if (!ok) keys_reset(); }
         char *t = g_key_file_get_string(k, "LAN", "name", NULL), z[NAMELEN] = "";
         if (t) { g_strlcpy(z, t, NAMELEN); clean_name(cfg_name, z); g_free(t); }
         if ((t = g_key_file_get_string(k, "LAN", "ip", NULL))) { g_strlcpy(cfg_ip, t, NAMELEN); g_free(t); }
         diff = cfg_int(k, "Spiel", "schwierigkeit", diff, 0, 2);
-        cfg_rob = cfg_int(k, "Spiel", "roboter", cfg_rob, 0, NROB - 1); cfg_foe = cfg_int(k, "Spiel", "gegner", cfg_foe, 0, NROB); cfg_map = cfg_int(k, "Spiel", "karte", cfg_map, 0, NMAP); if (cfg_map < NMAP && !client) cur_map = cfg_map; prob[0] = cfg_rob;
+        cfg_rob = cfg_int(k, "Spiel", "roboter", cfg_rob, 0, NROB - 1); cfg_map = cfg_int(k, "Spiel", "karte", cfg_map, 0, NMAP); if (cfg_map < NMAP && !client) cur_map = cfg_map; prob[0] = cfg_rob;
     }
     g_key_file_free(k);
 }
@@ -3272,28 +3337,28 @@ static void set_slider(int id, int val) {
     val = CLAMP((val + st / 2) / st * st, mn, mx);
     if (*v == val) return;
     g_mutex_lock(&amx); *v = val; g_mutex_unlock(&amx);
-    if (id == R_VOL) play(S_PICK, .7f, .7f);                        // Hörprobe
+    if (id == R_VOL || id == R_SND + V_REST) play(S_PICK, .7f, .7f);      // Hörprobe
+    else if (id == R_SND + V_STEP) play(S_STEP, .8f, .8f); else if (id == R_SND + V_SHOT) play(S_SHOT, .7f, .7f);
 }
 static void set_robot(int k) { cfg_rob = (k + NROB) % NROB; if (!client) { prob[0] = cfg_rob; send_names(); } play(S_CLICK, .6f, .6f); }
-/* Plätze neben dem Gastgeber: cfg_max - 1 Stück, jeder gehört der KI (Bit gesetzt) oder einem LAN-Spieler */
-static void slots_fit(void) {                                       // Belegung an Anzahl der Plätze und Bots angleichen
-    const int n = cfg_max - 1; int k = 0; cfg_bots = CLAMP(cfg_bots, 0, n); for (int i = 0; i < n; i++) k += cfg_ki >> i & 1;
-    for (int i = 0; i < n && k > cfg_bots; i++) if (cfg_ki >> i & 1) { cfg_ki &= ~(1 << i); k--; }
-    for (int i = n - 1; i >= 0 && k < cfg_bots; i--) if (!(cfg_ki >> i & 1)) { cfg_ki |= 1 << i; k++; }
+static gboolean in_table(int id) { return id >= R_TYP && id < R_TEAM + MAXP; }
+static void change_slot(int id, int dir) {                          // Zelle der Spielertabelle
+    int i = (id - R_TYP) % MAXP; Slot *q = &slot[i];
+    if (id < R_FIG) { if (i) q->kind = (q->kind + dir + 3) % 3; }
+    else if (id < R_TEAM) { if (!i) { set_robot(cfg_rob + dir); return; } if (q->kind == SL_KI) q->fig = (q->fig + dir + NROB + 1) % (NROB + 1); }
+    else if (q->kind) q->team = (q->team + dir + 3) % 3;
+    if (!started && !nclients()) memcpy(live, slot, sizeof live);   // noch läuft nichts: gilt sofort, auch für Gäste
+    play(S_CLICK, .6f, .6f);
 }
-static void slots_count(void) { cfg_bots = 0; for (int i = 0; i < cfg_max - 1; i++) cfg_bots += cfg_ki >> i & 1; }
 static void change(int id, int dir) {
-    if (id >= R_SLOT && id < R_SLOT + MAXP - 1) { slots_fit(); if (id - R_SLOT < cfg_max - 1) { cfg_ki ^= 1 << (id - R_SLOT); slots_count(); play(S_CLICK, .6f, .6f); } return; }
+    if (in_table(id)) { change_slot(id, dir); return; }
+    if (id >= M_TAB && id < M_TAB + NTAB) { tab = (tab + dir + NTAB) % NTAB; sel = M_TAB + tab; grab = 0; return; }
+    if (id >= M_KEY && id < M_KEY + NACT) { int q = id - M_KEY + dir * 7; if (q >= 0 && q < NACT) sel = M_KEY + q; return; }
     int mn, mx, st, *v = slider(id, &mn, &mx, &st);
     if (v) { set_slider(id, *v + dir * st); return; }
     switch (id) {
     case M_DIFF: if (!client) diff = (diff + dir + 3) % 3; break;
-    case R_MAX: slots_fit(); cfg_max = CLAMP(cfg_max + dir, 2, MAXP); slots_count(); break;
-    case R_MODE: cfg_mode = !cfg_mode; break;
-    case R_GRP: cfg_team = (cfg_team + dir + 3) % 3; if (client) net_send_team(); else want[0] = cfg_team; break;
-    case R_BGRP: cfg_bteam = (cfg_bteam + dir + 3) % 3; break;
     case R_ROB: case M_START: set_robot(cfg_rob + dir); break;      // auf „Los geht's“ blättern die Pfeile durch die eigenen Figuren
-    case R_FOE: cfg_foe = (cfg_foe + dir + NROB + 1) % (NROB + 1); if (cfg_foe < NROB && !client) { foe = cfg_foe; send_names(); } play(S_CLICK, .6f, .6f); break;
     case R_MUTE: set_mute(!muted); play(S_PICK, .7f, .7f); break;
     case R_RES: cfg_res = CLAMP(cfg_res + dir, 0, NRES - 1); break;
     case R_AA: cfg_aa = CLAMP(cfg_aa + dir, 0, 2); break;
@@ -3304,35 +3369,34 @@ static void change(int id, int dir) {
     case R_GPU: cfg_gpu = !cfg_gpu; break;
     }
 }
-static void cfg_reset(void) {
-    set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; g_mutex_unlock(&amx);
+static void cfg_reset(void) {                                       // nur der offene Reiter
+    if (tab == 0) { set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; for (int i = 0; i < NVOL; i++) cfg_snd[i] = 100; g_mutex_unlock(&amx); return; }
+    if (tab == 2) { keys_reset(); return; }
+    if (tab == 3) { cfg_mouse = 100; return; }
     cfg_res = 3; cfg_tex = 0; cfg_fov = 90; cfg_bri = 100; cfg_aa = 1; cfg_fps = FALSE; cfg_gpu = TRUE;
     if (fullscreen) { fullscreen = FALSE; apply_fullscreen(); }
 }
 static void row_value(int id, char *b, int n) {
     static const char *TN[] = {"Ultra", "Fein", "Mittel", "Grob"};
+    if (id >= R_SND && id < R_SND + NVOL) { g_snprintf(b, n, "%d %%", cfg_snd[id - R_SND]); return; }
     switch (id) {
     case M_DIFF: g_strlcpy(b, DN[diff], n); break;
     case R_ROB: g_strlcpy(b, ROB[cfg_rob].name, n); break;
-    case R_FOE: g_strlcpy(b, cfg_foe == NROB ? "Zufall" : ROB[cfg_foe].name, n); break;
-    case R_MAX: g_snprintf(b, n, "%d", cfg_max - 1); break;
-    case R_MODE: g_strlcpy(b, cfg_mode ? "Rot gegen Blau" : "Jeder gegen jeden", n); break;
-    case R_GRP: g_strlcpy(b, TN2[cfg_team], n); break;
-    case R_BGRP: g_strlcpy(b, cfg_bteam ? TN2[cfg_bteam] : "Ausgeglichen", n); break;
     case R_MUTE: g_strlcpy(b, muted ? "Aus" : "An", n); break;
     case R_VOL: g_snprintf(b, n, "%d %%", cfg_vol); break;
     case R_RES: g_snprintf(b, n, "%d × %d", RES[cfg_res][0], RES[cfg_res][1]); break;
-    case R_MAP: { const Grid *G = grid_of(0, page == 4 ? size_for(cfg_max) : round_size()); if (page == 4 || lan()) g_snprintf(b, n, "%s (%d × %d)", cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, G->w, G->h); else g_strlcpy(b, cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, n); break; }
+    case R_MAP: { const Grid *G = grid_of(0, round_size()); g_snprintf(b, n, "%s (%d × %d)", cfg_map == NMAP ? "Zufall" : MAPS[cfg_map].name, G->w, G->h); break; }
     case R_AA: g_strlcpy(b, (const char *[]){"Aus", "Schnell", "Maximal"}[cfg_aa], n); break;
     case R_TEX: g_strlcpy(b, TN[cfg_tex], n); break;
     case R_FOV: g_snprintf(b, n, "%d°", cfg_fov); break;
     case R_BRI: g_snprintf(b, n, "%d %%", cfg_bri); break;
+    case R_MOUSE: g_snprintf(b, n, "%d %%", cfg_mouse); break;
     case R_FULL: g_strlcpy(b, fullscreen ? "An" : "Aus", n); break;
     case R_GPU: g_strlcpy(b, !cfg_gpu ? "Prozessor (CPU)" : gpu_bad ? "CPU (GPU geht nicht)" : "Grafikkarte (GPU)", n); break;
     case R_FPS: g_strlcpy(b, cfg_fps ? "An" : "Aus", n); break;
     }
 }
-static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HOST || id == M_HEND || (id >= M_LAN && id < M_SRV + 4); }
+static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
 static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : NULL; }
 static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, float w, float h, float u) {
     gboolean s = sel == id, btn = is_btn(id);
@@ -3384,57 +3448,107 @@ static void draw_plan(cairo_t *c, int m, int size, float ox, float oy, float s, 
         cairo_set_source_rgba(c, .16, .08, .03, a); cairo_set_line_width(c, s * .28); cairo_stroke(c);
     }
 }
+/* Zelle der Spielertabelle: mit Pfeilen, wenn man etwas wählen kann, sonst nur Text */
+static void cell(cairo_t *c, int id, const char *t, float x, float y, float w, float h, float u, const float *k, gboolean on) {
+    gboolean s = on && sel == id; float ty = y + h * .5f + 5.5f * u;
+    cairo_rectangle(c, x, y, w, h); if (s) cairo_set_source_rgba(c, .1, .45, .55, .8); else cairo_set_source_rgba(c, .1, .16, .22, on ? .7 : .35); cairo_fill(c);
+    if (s) { cairo_rectangle(c, x, y + h - 3 * u, w, 3 * u); cairo_set_source_rgb(c, .3, .95, 1); cairo_fill(c); }
+    text(c, x + w / 2, ty, 15.5f * u, .5, t, k[0], k[1], k[2], 1);
+    if (!on) return;
+    text(c, x + 8 * u, ty + u, 21 * u, 0, "‹", .4, .95, 1, 1); text(c, x + w - 8 * u, ty + u, 21 * u, 1, "›", .4, .95, 1, 1);
+    if (nhits < (int)G_N_ELEMENTS(hits)) hits[nhits++] = (Hit){x, y, w, h, x, w, id};
+}
+static void draw_setup(cairo_t *c, float cx, float u) {             // Seite „Spielen“: Plätze, Karte, Start
+    static const float GREY[3] = {.5f, .56f, .62f}, WHITE[3] = {.95f, .97f, 1}, GOLD[3] = {1, .85f, .4f}, KIC[3] = {1, .6f, .35f}, NET[3] = {.4f, .9f, 1}, TC_[3][3] = {{.8f, .84f, .88f}, {1, .42f, .36f}, {.45f, .65f, 1}};
+    static const char *KN[] = {"Geschlossen", "KI-Gegner", "Netzwerk"}; const float x0 = cx - 440 * u, X[3] = {x0 + 34 * u, x0 + 198 * u, x0 + 424 * u}, CW[3] = {160 * u, 222 * u, 146 * u}, rh = 36 * u; char b[160];
+    if (in_table(sel)) focus = (sel - R_TYP) % MAXP;
+    text(c, cx, 50 * u, 36 * u, .5, "SPIEL EINRICHTEN", .4, .95, 1, 1);
+    static const char *HD[] = {"SPIELER", "FIGUR", "TEAM"}; for (int i = 0; i < 3; i++) text(c, X[i] + CW[i] / 2, 82 * u, 13 * u, .5, HD[i], .55, .7, .8, 1);
+    for (int i = 0; i < MAXP; i++) {
+        const Slot *q = &slot[i]; const float y = (90 + i * 39) * u; const gboolean da = i && q->kind == SL_LAN && live[i].kind == SL_LAN && pl[i].active;
+        if (i == focus) { cairo_rectangle(c, x0, y, 30 * u, rh); cairo_set_source_rgba(c, .3, .95, 1, .3); cairo_fill(c); }
+        g_snprintf(b, sizeof b, "%d", i + 1); text(c, x0 + 15 * u, y + rh * .5f + 5.5f * u, 15 * u, .5, b, .7, .8, .9, 1);
+        cell(c, R_TYP + i, i ? KN[q->kind] : "Du", X[0], y, CW[0], rh, u, !i ? WHITE : q->kind == SL_KI ? KIC : q->kind ? NET : GREY, i > 0);
+        if (!i || q->kind == SL_KI) cell(c, R_FIG + i, !i ? ROB[cfg_rob].name : q->fig == NROB ? "Zufall" : ROB[q->fig].name, X[1], y, CW[1], rh, u, GOLD, TRUE);
+        else cell(c, 0, !q->kind ? "–" : da ? pname[i] : "frei für Mitspieler", X[1], y, CW[1], rh, u, da ? WHITE : GREY, FALSE);
+        if (q->kind) cell(c, R_TEAM + i, TN2[q->team], X[2], y, CW[2], rh, u, TC_[q->team], TRUE); else cell(c, 0, "–", X[2], y, CW[2], rh, u, GREY, FALSE);
+    }
+    const float mid = x0 + 285 * u;
+    menu_row(c, R_MAP, "Karte", mid, 412 * u, 570 * u, rh, u); menu_row(c, M_DIFF, "Stärke der KI", mid, 451 * u, 570 * u, rh, u);
+    const gboolean ok = slots_ok(), on = started && !over, neu = on && (slots_differ() || new_map());
+    text(c, mid, 510 * u, 13 * u, .5, slot_teams(slot) ? "Wer im selben Team ist, kann sich nicht verletzen und sammelt gemeinsam Punkte." : "Ohne Team kämpft jeder gegen jeden.", .65, .74, .82, 1);
+    if (!ok) g_strlcpy(b, slot_count(slot, SL_OFF) == MAXP - 1 ? "Es fehlt ein Gegner: Stell einen Platz auf KI-Gegner oder Netzwerk." : "Alle sind in deinem Team. Gib jemandem ein anderes Team.", sizeof b);
+    else if (neu) g_strlcpy(b, "Die Änderungen gelten ab der neuen Runde.", sizeof b);
+    else if (slot_count(slot, SL_LAN) > 1) { if (my_port) g_snprintf(b, sizeof b, "Mitspieler finden dich unter „LAN-Spiel“ oder mit %s:%d", my_addr[0] ? my_addr : "127.0.0.1", my_port); else g_strlcpy(b, "Dein Server konnte nicht starten (Ports belegt).", sizeof b); }
+    else b[0] = 0;
+    const gboolean gut = ok && (neu || my_port || slot_count(slot, SL_LAN) < 2);
+    text(c, mid, 532 * u, 13.5f * u, .5, b, gut ? .5 : 1, gut ? 1 : .5, gut ? .6 : .35, 1);
+    menu_row(c, M_START, !on ? "Spiel starten" : neu ? "Neue Runde mit diesen Einstellungen" : "Weiterspielen", mid, 552 * u, 570 * u, 44 * u, u);
+    if (lan() && started) menu_row(c, M_HEND, "LAN-Spiel beenden", mid, 602 * u, 570 * u, rh, u);
+    menu_row(c, M_BACK, "Zurück", mid, 644 * u, 570 * u, 40 * u, u);
+    /* rechts: Figur des gewählten Platzes und Grundriss der Karte */
+    const float fx = cx + SEL_X * u; const Slot *q = &slot[focus]; const int f = focus_fig(); const gboolean zu = focus && q->kind == SL_KI && q->fig == NROB;
+    if (f < 0) text(c, fx, 300 * u, 17 * u, .5, q->kind ? "Wartet auf einen Mitspieler" : "Platz geschlossen", .6, .68, .75, 1);
+    else { text(c, fx, 484 * u, 19 * u, .5, zu ? "Zufall" : ROB[f].name, 1, .85, .4, 1); text(c, fx, 504 * u, 13.5f * u, .5, zu ? "Bei jedem Einstieg jemand anderes" : ROB[f].text, .75, .85, .95, 1); }
+    const Grid *G = grid_of(0, round_size()); const float ms = 6 * u * BW / G->w, mx = fx - G->w * ms / 2, my = 528 * u; const int cm = cfg_map < NMAP ? cfg_map : (int)(g_get_monotonic_time() / 1200000 % NMAP);
+    cairo_set_source_rgba(c, 0, .04, .08, .7); cairo_rectangle(c, mx - 4 * u, my - 4 * u, G->w * ms + 8 * u, G->h * ms + 8 * u); cairo_fill(c); draw_plan(c, cm, round_size(), mx, my, ms, 1);
+    row_value(R_MAP, b, sizeof b); text(c, fx, my + G->h * ms + 24 * u, 14 * u, .5, b, 1, .85, .4, 1);
+}
+static void draw_settings(cairo_t *c, float cx, float u) {          // Rand bleibt hell, damit man die Wirkung sofort sieht
+    static const char *TN[] = {"Audio", "Grafik", "Tasten-Steuerung", "Maus"}; static const float TX[NTAB + 1] = {0, 122, 244, 460, 582}; float y = 176 * u; char b[96];
+    cairo_set_source_rgba(c, 0, .02, .05, .82); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 640 * u); cairo_fill(c);
+    text(c, cx, 82 * u, 38 * u, .5, "EINSTELLUNGEN", .4, .95, 1, 1);
+    for (int i = 0; i < NTAB; i++) {
+        const float x = cx + (TX[i] - 290) * u, tw = (TX[i + 1] - TX[i] - 2) * u, ty = 106 * u, th = 42 * u; const gboolean a = tab == i, s = sel == M_TAB + i;
+        cairo_rectangle(c, x, ty, tw, th); cairo_set_source_rgba(c, .1, a ? .42 : s ? .3 : .16, a ? .52 : s ? .38 : .22, a ? .9 : .6); cairo_fill(c);
+        if (a || s) { cairo_rectangle(c, x, ty + th - 4 * u, tw, 4 * u); cairo_set_source_rgba(c, .3, .95, 1, a ? 1 : .4); cairo_fill(c); }
+        text(c, x + tw / 2, ty + 27 * u, 17 * u, .5, TN[i], 1, a ? 1 : .85, a ? 1 : .6, 1); hits[nhits++] = (Hit){x, ty, tw, th, x, tw, M_TAB + i};
+    }
+    static const struct { int id; const char *n; } ro[] = {{R_MUTE, "Ton"}, {R_VOL, "Gesamtlautstärke"}, {R_SND + V_STEP, "Laufgeräusche"}, {R_SND + V_SHOT, "Schussgeräusche"}, {R_SND + V_REST, "Übrige Geräusche"}, {R_GPU, "Berechnung"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
+        {R_BRI, "Helligkeit"}, {R_FULL, "Vollbild"}, {R_FPS, "Bildrate anzeigen"}};
+    if (tab < 2) for (int i = tab ? 5 : 0; i < (tab ? 13 : 5); i++) { menu_row(c, ro[i].id, ro[i].n, cx, y, 580 * u, 40 * u, u); y += 46 * u; }
+    if (!tab) text(c, cx, y + 16 * u, 12.5f * u, .5, "100 % ist normal. „Übrige“ sind Explosionen, Treffer, Nachladen und Hinweistöne.", .55, .65, .72, 1);
+    if (tab == 1) text(c, cx, y + 16 * u, 12.5f * u, .5, cfg_gpu && gpu_bad ? gpu_why : cfg_aa == 2 && !gpu ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
+    if (tab == 3) { menu_row(c, R_MOUSE, "Mausgeschwindigkeit", cx, y, 580 * u, 40 * u, u); text(c, cx, y + 62 * u, 12.5f * u, .5, "100 % ist normal. Höher = schneller umsehen. Gilt auch im Zielfernrohr.", .55, .65, .72, 1); }
+    if (tab == 2) {
+        for (int i = 0; i < NACT; i++) {
+            const float x = cx + (i < 7 ? -290 : 3) * u, yy = y + i % 7 * 42 * u, kw = 287 * u, kh = 37 * u; const gboolean s = sel == M_KEY + i, g = grab == i + 1;
+            cairo_rectangle(c, x, yy, kw, kh); cairo_set_source_rgba(c, .1, s ? .45 : .16, s ? .55 : .22, s ? .75 : .6); cairo_fill(c);
+            text(c, x + 14 * u, yy + 24 * u, 16 * u, 0, ACT[i].name, .9, .93, .96, 1);
+            cairo_rectangle(c, x + 148 * u, yy + 5 * u, kw - 154 * u, kh - 10 * u); cairo_set_source_rgba(c, 0, 0, 0, .55); cairo_fill_preserve(c); cairo_set_source_rgba(c, .3, .95, 1, g ? 1 : .25); cairo_set_line_width(c, 1.5f * u); cairo_stroke(c);
+            text(c, x + 148 * u + (kw - 154 * u) / 2, yy + 24 * u, (g ? 13 : 16) * u, .5, g ? "Taste drücken …" : key_label(keymap[i]), g ? .4 : 1, g ? .95 : .85, g ? 1 : .4, 1);
+            hits[nhits++] = (Hit){x, yy, kw, kh, x, kw, M_KEY + i};
+        }
+        y += 7 * 42 * u;
+        g_strlcpy(b, grab ? "Neue Taste drücken, Esc bricht ab." : key_msg[0] ? key_msg : "Anklicken und die neue Taste drücken.", sizeof b); text(c, cx, y + 16 * u, 14 * u, .5, b, .5, 1, .6, 1);
+        static const char *FX[] = {"Immer fest: Maus oder Pfeiltasten = umsehen  ·  Linksklick = schießen", "Rechtsklick = Zielfernrohr  ·  Mittelklick = Granate  ·  Mausrad oder 1–5 = Waffe  ·  Esc = Menü"};
+        for (int i = 0; i < 2; i++) text(c, cx, y + (46 + i * 20) * u, 12.5f * u, .5, FX[i], .6, .68, .75, 1);
+    }
+    menu_row(c, M_RESET, "Standardwerte", cx - 148 * u, 610 * u, 284 * u, 42 * u, u);
+    menu_row(c, M_BACK, "Zurück", cx + 148 * u, 610 * u, 284 * u, 42 * u, u);
+}
 static void draw_menu(cairo_t *c, int w, int h) {
     float u = fminf(h / 720.f, w / 900.f), cx = w / 2.f, y; char b[64];
     nhits = 0;
     cairo_save(c); cairo_translate(c, 0, (h - 720 * u) / 2);
-    if (page == 1) {                                                // Rand bleibt hell, damit man die Wirkung sofort sieht
-        cairo_set_source_rgba(c, 0, .02, .05, .82); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 640 * u); cairo_fill(c);
-        text(c, cx, 82 * u, 38 * u, .5, "EINSTELLUNGEN", .4, .95, 1, 1);
-        static const struct { int id; const char *n; } r[] = {{R_MUTE, "Ton"}, {R_VOL, "Lautstärke"}, {R_GPU, "Berechnung"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
-            {R_BRI, "Helligkeit"}, {R_FULL, "Vollbild"}, {R_FPS, "Bildrate anzeigen"}};
-        y = 104 * u;
-        for (int i = 0; i < 10; i++) {
-            if (i == 0 || i == 2) { text(c, cx - 290 * u, y + 20 * u, 15 * u, 0, i ? "GRAFIK" : "SOUND", .55, .7, .8, 1); y += 30 * u; }
-            menu_row(c, r[i].id, r[i].n, cx, y, 580 * u, 36 * u, u); y += 40 * u;
-            if (i == 1) y += 6 * u;
-        }
-        text(c, cx, y + 13 * u, 12.5f * u, .5, cfg_gpu && gpu_bad ? gpu_why : cfg_aa == 2 && !gpu ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
-        y += 28 * u;
-        menu_row(c, M_RESET, "Standardwerte", cx - 148 * u, y, 284 * u, 42 * u, u);
-        menu_row(c, M_BACK, "Zurück", cx + 148 * u, y, 284 * u, 42 * u, u);
-    } else if (page == 3) {
-        text(c, cx, 62 * u, 38 * u, .5, "FIGUR UND KARTE", .4, .95, 1, 1);
-        for (int s = 0; s < 2; s++) {
-            float x = cx + (s ? 205 : -205) * u; int q = s ? cfg_foe : cfg_rob;
-            text(c, x, 98 * u, 15 * u, .5, s ? "GEGNER" : "DU", s ? 1 : .5, s ? .5 : 1, s ? .4 : .7, 1);
-            text(c, x, 524 * u, 15 * u, .5, q == NROB ? "Bei jedem Einstieg jemand anderes" : ROB[q].text, .75, .85, .95, 1);
-        }
-        text(c, cx, 330 * u, 30 * u, .5, "VS", 1, .85, .4, .9);
-        const Grid *G = grid_of(0, round_size()); const int MW = G->w, MH = G->h; float ms = 5 * u * BW / MW, mx = cx - MW * ms / 2, my = 112 * u; int cm = cfg_map < NMAP ? cfg_map : (int)(g_get_monotonic_time() / 1200000) % NMAP;      // Zufall: alle im Wechsel
-        cairo_set_source_rgba(c, 0, .04, .08, .7); cairo_rectangle(c, mx - 4 * u, my - 4 * u, MW * ms + 8 * u, MH * ms + 8 * u); cairo_fill(c); draw_plan(c, cm, round_size(), mx, my, ms, 1);
-        text(c, cx, my + MH * ms + 22 * u, 15 * u, .5, cfg_map < NMAP ? MAPS[cm].name : "Zufall", 1, .85, .4, 1);
-        menu_row(c, R_ROB, "Deine Figur", cx - 205 * u, 536 * u, 390 * u, 38 * u, u);
-        menu_row(c, R_FOE, "KI-Gegner", cx + 205 * u, 536 * u, 390 * u, 38 * u, u);
-        menu_row(c, R_MAP, "Karte", cx, 580 * u, 800 * u, 38 * u, u);
-        menu_row(c, M_START, !started || over ? "Los geht’s!" : new_map() ? "Neue Runde auf dieser Karte" : "Weiterspielen", cx, 624 * u, 800 * u, 42 * u, u);
-        menu_row(c, M_BACK, "Zurück", cx, 672 * u, 800 * u, 36 * u, u);
-    } else if (page == 2) {
+    if (page == 1) draw_settings(c, cx, u);
+    else if (page == 3) draw_setup(c, cx, u);
+    else if (page == 2) {
         net_search();
         cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 660 * u); cairo_fill(c);
         text(c, cx, 82 * u, 38 * u, .5, "LAN-SPIEL", .4, .95, 1, 1);
         char l[160];
         if (client) g_snprintf(l, sizeof l, "Verbunden mit dem Server von %s", who_name(0));
         else if (!my_port) g_snprintf(l, sizeof l, "Dein Server konnte nicht starten (Ports belegt)");
+        else if (seats() < 2) g_strlcpy(l, "Zum Einladen brauchst du unter „Spielen“ einen Netzwerk-Platz", sizeof l);
         else g_snprintf(l, sizeof l, "Dein Server läuft:  %s:%d  ·  %d Mitspieler", my_addr[0] ? my_addr : "kein Netzwerk", my_port, nclients());
         text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
         y = 136 * u;
         #define ROW(id, t) do { menu_row(c, id, t, cx, y, 580 * u, 38 * u, u); y += 42 * u; } while (0)
         ROW(R_NAME, "Dein Name");
         if (!client) ROW(R_ROB, "Deine Figur");
-        ROW(R_GRP, "Deine Gruppe");
-        if (!client) ROW(M_HOSTP, hosting ? "Eigenes Spiel: Spieler, Bots, Gruppen (läuft)" : "Eigenes Spiel: Spieler, Bots, Gruppen …");
-        else text(c, cx, y + 14 * u, 14 * u, .5, teams ? "Rot gegen Blau. Ein Wechsel gilt ab dem nächsten Einstieg." : "Hier spielt jeder gegen jeden.", .6, .68, .75, 1);
+        if (!client) ROW(M_HOSTP, "Selbst einladen: Plätze und Teams festlegen …");
+        else { g_snprintf(l, sizeof l, grp(me) ? "Der Gastgeber hat dich Team %s zugeteilt." : teams ? "Du spielst ohne Team." : "Hier spielt jeder gegen jeden.", TN2[grp(me)]); text(c, cx, y + 14 * u, 14 * u, .5, l, .6, .68, .75, 1); }
         if (client) y += 24 * u;
         y += 8 * u; text(c, cx - 290 * u, y + 16 * u, 15 * u, 0, "BEI ANDEREN MITSPIELEN", .55, .7, .8, 1); y += 26 * u;
         if (!client) ROW(R_IP, "IP-Adresse");
@@ -3446,56 +3560,32 @@ static void draw_menu(cairo_t *c, int w, int h) {
             for (int i = 0; i < 4; i++) if (found[i].seen) {
                 char ip[32]; inet_ntop(AF_INET, &found[i].ip, ip, sizeof ip); const Found *f = &found[i];
                 char pl_[24]; if (f->players < f->max) g_snprintf(pl_, sizeof pl_, "%d/%d Plätze", f->players, f->max); else g_strlcpy(pl_, "voll", sizeof pl_);
-                g_snprintf(l, sizeof l, "%s · %s · %s · %d Bot%s%s", f->name, ip, pl_, f->bots, f->bots == 1 ? "" : "s", f->teams ? " · Gruppen" : "");
+                g_snprintf(l, sizeof l, "%s · %s · %s · %d Bot%s%s", f->name, ip, pl_, f->bots, f->bots == 1 ? "" : "s", f->teams ? " · Teams" : "");
                 menu_row(c, M_SRV + i, l, cx, y, 580 * u, 36 * u, u); y += 40 * u; n++;
             }
             if (!n) text(c, cx, y + 22 * u, 15 * u, .5, "Suche im Netzwerk …", .6, .68, .75, 1);
         }
         menu_row(c, M_BACK, "Zurück", cx, 640 * u, 580 * u, 40 * u, u);
-    } else if (page == 4) {                                         // eigenes LAN-Spiel einrichten
-        char l[160]; int hum = seats(), on = lan() && started;
-        cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 660 * u); cairo_fill(c);
-        text(c, cx, 82 * u, 38 * u, .5, "EIGENES LAN-SPIEL", .4, .95, 1, 1);
-        g_snprintf(l, sizeof l, hum == 1 ? "Du gegen %d KI-Spieler – kein Platz für LAN-Spieler" : "Du, %d KI-Spieler und bis zu %d LAN-Spieler", cfg_bots, hum - 1); text(c, cx, 116 * u, 16 * u, .5, l, .5, 1, .6, 1);
-        y = 136 * u;
-        ROW(R_MAX, "Plätze neben dir (1 bis 7)"); slots_fit();
-        { char nm[MAXP - 1][NAMELEN + 8]; int a = 1, b = 0;            // Kacheln: anklicken wechselt zwischen KI und LAN
-          for (int i = 0; i < MAXP - 1; i++) {
-              const gboolean used = i < cfg_max - 1, ki = cfg_ki >> i & 1, s = sel == R_SLOT + i; const float tw = 580 * u / 7, x = cx - 290 * u + i * tw, bw = tw - (i < 6 ? 5 * u : 0), hh = 50 * u; nm[i][0] = 0;
-              if (used && ki) { g_strlcpy(nm[i], on && b < nbots ? ROB[foes[b]].name : "Bot", sizeof nm[i]); b++; }
-              if (used && !ki) { while (a < MAXP && !(on && pl[a].active)) a++; if (a < MAXP) g_snprintf(nm[i], sizeof nm[i], "%.9s", (g_utf8_validate(pname[a], -1, NULL) ? pname[a] : "?")), a++; else g_strlcpy(nm[i], "frei", sizeof nm[i]); }
-              cairo_rectangle(c, x, y, bw, hh); if (!used) cairo_set_source_rgba(c, .1, .12, .15, .35); else if (ki) cairo_set_source_rgba(c, s ? .75 : .5, s ? .32 : .2, .12, .75); else cairo_set_source_rgba(c, .08, s ? .55 : .36, s ? .75 : .5, .8); cairo_fill(c);
-              if (s) { cairo_rectangle(c, x, y + hh - 4 * u, bw, 4 * u); cairo_set_source_rgb(c, .3, .95, 1); cairo_fill(c); }
-              text(c, x + bw / 2, y + 23 * u, 18 * u, .5, used ? ki ? "KI" : "LAN" : "–", 1, 1, 1, used ? 1 : .3); if (nm[i][0]) { if (!g_utf8_validate(nm[i], -1, NULL)) g_strlcpy(nm[i], "Gast", sizeof nm[i]); text(c, x + bw / 2, y + 41 * u, 12 * u, .5, nm[i], .85, .9, .95, .9); }
-              if (used && nhits < (int)G_N_ELEMENTS(hits)) hits[nhits++] = (Hit){x, y, bw, hh, x, bw, R_SLOT + i};
-          } y += 54 * u; }
-        ROW(R_MODE, "Spielart");
-        if (cfg_mode) { ROW(R_GRP, "Deine Gruppe"); ROW(R_BGRP, "Gruppe der Bots"); }
-        ROW(M_DIFF, "Stärke der Bots"); ROW(R_MAP, "Karte"); ROW(R_ROB, "Deine Figur");
         #undef ROW
-        y += 16 * u; text(c, cx, y, 12.5f * u, .5, cfg_mode ? "Gruppen haben eine gemeinsame Punktzahl und können sich nicht gegenseitig verletzen." : "Jeder spielt für sich, auch die Bots kämpfen gegeneinander.", .6, .68, .75, 1);
-        if (on) { g_snprintf(l, sizeof l, "%d Mitspieler verbunden. KI-Plätze gelten sofort, Spielart, Karte und Kartengröße ab der neuen Runde.", nclients()); text(c, cx, y + 20 * u, 12 * u, .5, l, .6, .68, .75, 1); }
-        y = 548 * u;
-        menu_row(c, M_HOST, on ? "Neue Runde mit diesen Einstellungen" : "Spiel starten", cx, y, 580 * u, 42 * u, u);
-        if (on) menu_row(c, M_HEND, "LAN-Spiel beenden", cx, 594 * u, 580 * u, 38 * u, u);
-        menu_row(c, M_BACK, "Zurück", cx, 640 * u, 580 * u, 40 * u, u);
     } else {
         cairo_set_source_rgba(c, 0, .02, .05, .62); cairo_paint(c);
         gboolean lose = over && !won(me);
         text(c, cx, 150 * u, 72 * u, .5, !started ? "JOHNNYS SHOOTER" : over ? (lose ? "NIEDERLAGE" : "SIEG!") : lan() ? "MENÜ" : "PAUSE", lose ? 1 : .4, lose ? .3 : .95, lose ? .25 : 1, 1);
-        if (over && lan()) text(c, cx, 200 * u, 24 * u, .5, winner > WTEAM && winner < KI ? winner == WTEAM + 1 ? "Gruppe Rot gewinnt" : "Gruppe Blau gewinnt" : who_name(winner), 1, 1, 1, 1);
+        if (over && many()) text(c, cx, 200 * u, 24 * u, .5, winner > WTEAM && winner < KI ? winner == WTEAM + 1 ? "Team Rot gewinnt" : "Team Blau gewinnt" : who_name(winner), 1, 1, 1, 1);
         else if (over) { g_snprintf(b, sizeof b, "%d : %d", P.frags, E.frags); text(c, cx, 200 * u, 34 * u, .5, b, 1, 1, 1, 1); }
-        else text(c, cx, 195 * u, 19 * u, .5, lan() ? "Das LAN-Spiel läuft weiter!" : "Du gegen einen Kampfroboter – oder Freunde im LAN", .75, .85, .95, 1);
+        else text(c, cx, 195 * u, 19 * u, .5, lan() ? "Das LAN-Spiel läuft weiter!" : "Gegen die KI oder mit Freunden im Netzwerk", .75, .85, .95, 1);
         y = 228 * u;
         menu_row(c, M_PLAY, over ? "Neue Runde" : started ? "Weiterspielen" : "Spielen", cx, y, 420 * u, 46 * u, u);
         gboolean rb = started && !over && !client; float st = (rb ? 47 : 54) * u, rh = (rb ? 41 : 46) * u; y += rb ? 51 * u : st;
-        if (rb) { menu_row(c, M_ROBOT, "Figur und Karte", cx, y, 420 * u, rh, u); y += st; }
-        menu_row(c, M_DIFF, "KI-Stärke", cx, y, 420 * u, rh, u);
-        menu_row(c, M_LAN, "LAN-Spiel", cx, y + st, 420 * u, rh, u);
-        menu_row(c, M_SET, "Einstellungen", cx, y + 2 * st, 420 * u, rh, u);
-        menu_row(c, M_QUIT, "Beenden", cx, y + 3 * st, 420 * u, rh, u);
-        static const char *hl[][2] = {{"W A S D", "Bewegen"}, {"Maus / Pfeile", "Umsehen"}, {"Linksklick / Strg", "Schießen"}, {"Rechtsklick", "Zielfernrohr"}, {"R", "Nachladen"}, {"1–5 / Mausrad / Q", "Waffe wechseln"},
-            {"G", "Granate werfen"}, {"E halten", "Bombe legen, entschärfen"}, {"Umschalt", "Rennen (hörbar)"}, {"Leertaste", "Springen"}, {"F11 · M", "Vollbild · Ton"}, {"Esc", "Menü"}};
+        if (rb) { menu_row(c, M_ROBOT, "Spieler und Karte", cx, y, 420 * u, rh, u); y += st; }
+        menu_row(c, M_LAN, "LAN-Spiel", cx, y, 420 * u, rh, u);
+        menu_row(c, M_SET, "Einstellungen", cx, y + st, 420 * u, rh, u);
+        menu_row(c, M_QUIT, "Beenden", cx, y + 2 * st, 420 * u, rh, u);
+        char k1[64], k2[64], k3[64], k4[64]; g_snprintf(k1, sizeof k1, "%s %s %s %s", key_label(keymap[A_FWD]), key_label(keymap[A_LEFT]), key_label(keymap[A_BACK]), key_label(keymap[A_RIGHT]));
+        g_snprintf(k2, sizeof k2, "Linksklick / %s", key_label(keymap[A_SHOOT])); g_snprintf(k3, sizeof k3, "1–5 / Mausrad / %s", key_label(keymap[A_LAST])); g_snprintf(k4, sizeof k4, "%s halten", key_label(keymap[A_USE]));
+        char k5[64], ks[4][24]; g_snprintf(k5, sizeof k5, "%s · %s", key_label(keymap[A_FULL]), key_label(keymap[A_MUTE])); for (int i = 0; i < 4; i++) g_strlcpy(ks[i], key_label(keymap[(int[]){A_RELOAD, A_NADE, A_RUN, A_JUMP}[i]]), sizeof ks[i]);
+        const char *hl[][2] = {{k1, "Bewegen"}, {"Maus / Pfeile", "Umsehen"}, {k2, "Schießen"}, {"Rechtsklick", "Zielfernrohr"}, {ks[0], "Nachladen"}, {k3, "Waffe wechseln"},
+            {ks[1], "Granate werfen"}, {k4, "Bombe legen, entschärfen"}, {ks[2], "Rennen (hörbar)"}, {ks[3], "Springen"}, {k5, "Vollbild · Ton"}, {"Esc", "Menü"}};
         for (int i = 0; i < 12; i++) {
             float x = cx + (i < 6 ? -190 : 170) * u, yy = (532 + i % 6 * 26) * u;
             text(c, x - 10 * u, yy, 15 * u, 1, hl[i][0], .4, .95, 1, 1); text(c, x + 10 * u, yy, 15 * u, 0, hl[i][1], .9, .9, .9, 1);
@@ -3515,7 +3605,7 @@ static void drag_to(int id, float x) {
 static void menu_click(float x, float y) {
     Hit *q = hit_at(x, y); int mn, mx, st;
     if (!q || g_get_monotonic_time() < menu_lock) return;
-    sel = q->id; edit = field_of(sel) ? sel : 0;
+    sel = q->id; edit = field_of(sel) ? sel : 0; grab = 0;
     if (edit) return;
     if (slider(sel, &mn, &mx, &st)) { if (x > q->vx - 12) { drag = sel; drag_to(sel, x); } }
     else if (is_btn(sel)) menu_action(sel);
@@ -3525,9 +3615,16 @@ static gboolean menu_key(guint k) {
     int n = nhits, i = 0;
     if (!n) return FALSE;
     while (i < n - 1 && hits[i].id != sel) i++;
+    const gboolean up = k == GDK_KEY_Up || k == GDK_KEY_w, down = k == GDK_KEY_Down || k == GDK_KEY_s;
+    if (in_table(sel) && (up || down)) {                            // in der Tabelle in derselben Spalte bleiben
+        const int c0 = (sel - R_TYP) / MAXP * MAXP + R_TYP; int q = sel + (down ? 1 : -1);
+        for (; q >= c0 && q < c0 + MAXP; q += down ? 1 : -1) for (int j = 0; j < n; j++) if (hits[j].id == q) { sel = q; return TRUE; }
+        sel = down ? R_MAP : M_BACK; return TRUE;
+    }
+    if (sel >= M_TAB && sel < M_TAB + NTAB && (up || down)) { sel = down ? hits[NTAB].id : hits[n - 1].id; return TRUE; }      // die Reiter zählen als eine Zeile
     switch (k) {
-    case GDK_KEY_Up: case GDK_KEY_w: sel = hits[(i + n - 1) % n].id; edit = field_of(sel) ? sel : 0; return TRUE;
-    case GDK_KEY_Down: case GDK_KEY_Tab: case GDK_KEY_s: sel = hits[(i + 1) % n].id; edit = field_of(sel) ? sel : 0; return TRUE;
+    case GDK_KEY_Up: case GDK_KEY_w: sel = hits[(i + n - 1) % n].id; if (sel >= M_TAB && sel < M_TAB + NTAB) sel = M_TAB + tab; edit = field_of(sel) ? sel : 0; return TRUE;
+    case GDK_KEY_Down: case GDK_KEY_Tab: case GDK_KEY_s: sel = hits[(i + 1) % n].id; if (sel >= M_TAB && sel < M_TAB + NTAB && k != GDK_KEY_Tab) sel = M_TAB + tab; edit = field_of(sel) ? sel : 0; return TRUE;
     case GDK_KEY_Left: case GDK_KEY_a: change(sel, -1); cfg_save(); return TRUE;
     case GDK_KEY_Right: case GDK_KEY_d: change(sel, 1); cfg_save(); return TRUE;
     case GDK_KEY_Escape: if (page) menu_action(M_BACK); return TRUE;
@@ -3578,7 +3675,7 @@ static void draw_hud(cairo_t *c, int w, int h) {
     float u = h / 720.f; char b[96];
     cairo_select_font_face(c, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
     if (started && (captured || page != 3)) {
-        EACH_ID(i) if (i != me && ent(i).alive && (lan() || !is_ki(i))) name_tag(c, i, w, h, u);
+        EACH_ID(i) if (i != me && ent(i).alive && (many() || !is_ki(i))) name_tag(c, i, w, h, u);
         if (P.hurt > 0) {
             cairo_pattern_t *g = cairo_pattern_create_radial(w / 2., h / 2., h * .35, w / 2., h / 2., w * .62);
             cairo_pattern_add_color_stop_rgba(g, 0, .8, 0, 0, 0); cairo_pattern_add_color_stop_rgba(g, 1, .8, 0, 0, P.hurt * .7);
@@ -3640,9 +3737,9 @@ static void draw_hud(cairo_t *c, int w, int h) {
         for (int i = 0; i < P.nades; i++) {                         // Granaten
             cairo_set_source_rgb(c, .4, .65, .3); cairo_arc(c, (285 + i * 22) * u, h - 29 * u, 7 * u, 0, 2 * PI); cairo_fill(c); cairo_rectangle(c, (282 + i * 22) * u, h - 42 * u, 6 * u, 6 * u); cairo_fill(c);
         }
-        if (P.nades) text(c, 278 * u, h - 48 * u, 12 * u, 0, "G", .7, .8, .9, 1);
+        if (P.nades) text(c, 278 * u, h - 48 * u, 12 * u, 0, key_label(keymap[A_NADE]), .7, .8, .9, 1);
         if (P.reload > 0) text(c, w / 2., h * .62, 18 * u, .5, "LADE NACH …", 1, .85, .4, 1);
-        else if (P.alive && !mag) text(c, w / 2., h * .62, 18 * u, .5, res || !wp->max ? "R – NACHLADEN" : "LEER – ANDERE WAFFE WÄHLEN ODER GRÜNE KISTE SUCHEN", 1, .4, .3, 1);
+        else if (P.alive && !mag) g_snprintf(b, sizeof b, "%s – NACHLADEN", key_label(keymap[A_RELOAD])), text(c, w / 2., h * .62, 18 * u, .5, res || !wp->max ? b : "LEER – ANDERE WAFFE WÄHLEN ODER GRÜNE KISTE SUCHEN", 1, .4, .3, 1);
         /* Bombe */
         if (bomb.state == B_PLANTED && !over) {
             gboolean bl = bomb.beep > .06f; g_snprintf(b, sizeof b, "BOMBE BEI %s   0:%02d", hypotf(bomb.x - SITES[0][0], bomb.y - SITES[0][1]) < hypotf(bomb.x - SITES[1][0], bomb.y - SITES[1][1]) ? "A" : "B", (int)ceilf(bomb.t)); text(c, w / 2., 176 * u, 24 * u, .5, b, 1, bl ? .25 : .6, .15, 1);
@@ -3652,13 +3749,13 @@ static void draw_hud(cairo_t *c, int w, int h) {
             text(c, w / 2., h * .7, 17 * u, .5, cb == 1 ? "Lege Bombe …" : "Entschärfe …", 1, 1, 1, 1);
             cairo_rectangle(c, w / 2. - 130 * u, h * .715, 260 * u, 12 * u); cairo_set_source_rgba(c, 0, 0, 0, .6); cairo_fill(c);
             cairo_rectangle(c, w / 2. - 130 * u, h * .715, 260 * u * bomb.prog, 12 * u); if (cb == 1) cairo_set_source_rgb(c, 1, .5, .15); else cairo_set_source_rgb(c, .3, .85, 1); cairo_fill(c);
-        } else if (cb) text(c, w / 2., h * .7, 19 * u, .5, cb == 1 ? "E halten – Bombe legen" : "E halten – Bombe entschärfen", 1, .85, .4, 1);
+        } else if (cb) { g_snprintf(b, sizeof b, "%s halten – Bombe %s", key_label(keymap[A_USE]), cb == 1 ? "legen" : "entschärfen"); text(c, w / 2., h * .7, 19 * u, .5, b, 1, .85, .4, 1); }
         /* Punktestand */
-        if (lan()) {                                                // Rangliste
+        if (many()) {                                               // Rangliste
             int o[MAXP + MAXBOT], n = 0; float ty = 34 * u;
             EACH_ID(i) if (ent(i).active) o[n++] = i;
             #define FR(i) (is_ki(i) ? bots[(i) - KI].frags : pl[i].frags)
-            #define KEY(i) (FR(i) - 1000 * grp(i))                  // Gruppen untereinander, darin nach Punkten
+            #define KEY(i) (FR(i) - 1000 * grp(i))                  // Teams untereinander, darin nach Punkten
             for (int i = 1; i < n; i++) for (int j = i; j > 0 && KEY(o[j]) > KEY(o[j - 1]); j--) { int t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
             cairo_set_source_rgba(c, 0, .04, .08, .5); cairo_rectangle(c, 14 * u, ty - 6 * u, 230 * u, (n * 22 + 10) * u); cairo_fill(c);
             for (int i = 0; i < n; i++) {
@@ -3676,7 +3773,9 @@ static void draw_hud(cairo_t *c, int w, int h) {
             }
         } else { g_snprintf(b, sizeof b, "DU  %d : %d  KI", P.frags, E.frags); text(c, w / 2., 40 * u, 28 * u, .5, b, 1, 1, 1, 1); }
         if (feed_t > 0) for (int i = 0; i < 4; i++) text(c, w / 2., (86 + i * 19) * u, 14 * u, .5, feed[i], .9, .9, .9, fminf(1, feed_t) * (1 - i * .22f));
-        g_snprintf(b, sizeof b, "Zuerst %d Punkte  ·  %s", win_at(), DN[diff]); text(c, w / 2., 60 * u, 13 * u, .5, b, .7, .8, .9, 1);
+        gboolean solo = FALSE; EACH_ID(i) if (ent(i).active && !grp(i)) solo = TRUE;
+        if (teams && solo) g_snprintf(b, sizeof b, "Team %d, einzeln %d Punkte  ·  %s", 2 * WIN_FRAGS, WIN_FRAGS, DN[diff]); else g_snprintf(b, sizeof b, "Zuerst %d Punkte%s  ·  %s", teams ? 2 * WIN_FRAGS : WIN_FRAGS, teams ? " je Team" : "", DN[diff]);
+         text(c, w / 2., 60 * u, 13 * u, .5, b, .7, .8, .9, 1);
         /* Minikarte: Gegner nur sichtbar, wenn gesehen oder gerade gefeuert */
         float s = 7 * u * BW / MW * (1 + .12f * cur_size), ox = w - MW * s - 20 * u, oy = 20 * u;
         cairo_set_source_rgba(c, 0, .04, .08, .55); cairo_rectangle(c, ox, oy, MW * s, MH * s); cairo_fill(c);
@@ -3689,19 +3788,19 @@ static void draw_hud(cairo_t *c, int w, int h) {
         if (bomb.state == B_LYING || (bomb.state == B_PLANTED && bomb.beep > .1f)) {
             cairo_rectangle(c, ox + bomb.x * s - 3.5f * u, oy + bomb.y * s - 3.5f * u, 7 * u, 7 * u); cairo_set_source_rgb(c, 1, .25, .1); cairo_fill_preserve(c); cairo_set_line_width(c, u); cairo_set_source_rgb(c, 1, 1, 1); cairo_stroke(c);
         }
-        EACH_ID(i) {                                                // die eigene Gruppe ist immer zu sehen
+        EACH_ID(i) {                                                // das eigene Team ist immer zu sehen
             Ent q = ent(i); if (i == me || !q.alive) continue;
             float a = fabsf(wrap(atan2f(q.y - P.y, q.x - P.x) - P.yaw)), rev = is_ki(i) ? bots[i - KI].revealed : pl[i].revealed;
             if (rev <= 0 && !friends(i, me) && !(a < .8f && clear_line(P.x, P.y, q.x, q.y))) continue;
-            static const float red[3] = {1, .2f, .15f}; const float *k = lan() ? pcol(i) : red;
+            static const float red[3] = {1, .2f, .15f}; const float *k = many() ? pcol(i) : red;
             cairo_set_source_rgb(c, k[0], k[1], k[2]); cairo_arc(c, ox + q.x * s, oy + q.y * s, 4 * u, 0, 2 * PI); cairo_fill(c);
-            if (!lan()) text(c, ox + MW * s, oy + MH * s + 18 * u, 13 * u, 1, STN[E.state], 1, .5, .4, 1);
+            if (!many()) text(c, ox + MW * s, oy + MH * s + 18 * u, 13 * u, 1, STN[E.state], 1, .5, .4, 1);
         }
         cairo_save(c); cairo_translate(c, ox + P.x * s, oy + P.y * s); cairo_rotate(c, P.yaw);
         cairo_move_to(c, 6 * u, 0); cairo_line_to(c, -4 * u, 4 * u); cairo_line_to(c, -4 * u, -4 * u); cairo_close_path(c);
         cairo_set_source_rgb(c, .3, 1, .9); cairo_fill(c); cairo_restore(c);
         if (!P.alive && !over) text(c, w / 2., h * .45, 44 * u, .5, "AUSGESCHALTET", 1, .25, .2, 1);
-        else if (!E.alive && !over && !lan()) text(c, w / 2., h * .3, 26 * u, .5, "GEGNER ZERSTÖRT", .5, 1, .7, 1);
+        else if (!E.alive && !over && !many()) text(c, w / 2., h * .3, 26 * u, .5, "GEGNER ZERSTÖRT", .5, 1, .7, 1);
     }
     if (cfg_fps) { g_snprintf(b, sizeof b, "%.0f FPS  ·  %d × %d", fps, OW, OH); text(c, 14 * u, 24 * u, 14 * u, 0, b, .6, 1, .6, 1); }
     if (over && lan() && started && (captured || page != 3)) {
@@ -3726,7 +3825,7 @@ static void centre(int *x, int *y) {
 }
 static GdkDevice *pointer(void) { return gdk_seat_get_pointer(gdk_display_get_default_seat(gtk_widget_get_display(area))); }
 static void set_capture(gboolean on) {
-    captured = on; page = 0; sel = M_PLAY; drag = edit = 0; zoom = click = FALSE; memset(keys, 0, sizeof keys); trigger = FALSE;
+    captured = on; page = 0; sel = M_PLAY; drag = edit = grab = 0; zoom = click = FALSE; memset(keys, 0, sizeof keys); trigger = FALSE;
     if (!area || !gtk_widget_get_window(area)) return;
     GdkCursor *cur = on ? gdk_cursor_new_for_display(gtk_widget_get_display(area), GDK_BLANK_CURSOR) : NULL;
     gdk_window_set_cursor(gtk_widget_get_window(win), cur);
@@ -3735,30 +3834,31 @@ static void set_capture(gboolean on) {
 }
 static int loading;                                                 // 1 = Hinweis zeigen, 2 = ist zu sehen, jetzt laden
 static void menu_action(int id) {
+    if (id >= M_TAB && id < M_TAB + NTAB) { tab = id - M_TAB; grab = 0; key_msg[0] = 0; return; }
+    if (id >= M_KEY && id < M_KEY + NACT) { grab = id - M_KEY + 1; key_msg[0] = 0; return; }
     switch (id) {
     case M_ROBOT: page = 3; sel = M_START; break;
     case M_PLAY:
-        if (!client && (!started || (over && !lan()))) { page = 3; sel = M_START; break; }      // erst die Figur wählen
+        if (!client && (!started || (over && !lan()))) { page = 3; sel = M_START; break; }      // erst die Runde einrichten
         set_capture(TRUE); break;
-    case M_START:
+    case M_START: {
         cfg_save();
-        if (win && !client && loading != 3 && (new_map() || cfg_map == NMAP || (restart && round_size() != cur_size)) && (!started || over || new_map() || restart)) { loading = 1; return; }
-        if (!client) {
-            if (restart) { restart = FALSE; started = TRUE; new_game(); }
-            else if (!started && lan() && !over) { started = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
-            else if (!started || (over && !lan()) || (!over && new_map())) { started = TRUE; new_game(); }
-        }
-        set_capture(TRUE); break;
+        if (client) { set_capture(TRUE); break; }
+        if (!slots_ok()) { play(S_CLICK, .8f, .8f); break; }        // Grund steht über dem Knopf
+        const gboolean anders = slots_differ() || new_map(), join = !started && nclients() && !over && !anders, neu = !join && (!started || anders || (over && !lan()));
+        if (win && loading != 3 && neu && (new_map() || cfg_map == NMAP || round_size() != cur_size)) { loading = 1; return; }
+        if (join) { started = hosting = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
+        else if (neu) { started = TRUE; new_game(); }
+        set_capture(TRUE); break; }
     case M_LAN: page = 2; sel = client ? M_CONN : R_IP; break;
-    case M_HOSTP: page = 4; sel = M_HOST; break;
-    case M_HOST: if (client) break; if (up.fd >= 0) leave_server(NULL); hosting = restart = TRUE; menu_action(M_START); break;
+    case M_HOSTP: page = 3; sel = R_TYP + 1; break;
     case M_HEND:
         for (int i = 0; i < NCONN; i++) if (conns[i].fd >= 0) drop_client(&conns[i]);
-        hosting = started = FALSE; new_game(); sel = M_HOST; break;
+        hosting = started = FALSE; new_game(); sel = M_START; break;
     case M_CONN: if (client || up.fd >= 0) leave_server("Verbindung getrennt"); else net_connect_text(); break;
     case M_SRV: case M_SRV + 1: case M_SRV + 2: case M_SRV + 3: if (found[id - M_SRV].seen) net_connect(found[id - M_SRV].ip, found[id - M_SRV].port); break;
-    case M_SET: page = 1; sel = R_MUTE; break;
-    case M_BACK: if (page == 4) { page = 2; sel = M_HOSTP; cfg_save(); break; }
+    case M_SET: page = 1; sel = M_TAB + tab; key_msg[0] = 0; break;
+    case M_BACK: grab = 0;
         sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
     case M_RESET: cfg_reset(); cfg_save(); break;
     case M_QUIT: if (win) gtk_widget_destroy(win); break;
@@ -3787,6 +3887,10 @@ hud:
     if (loading == 1) { cairo_set_source_rgba(c, 0, .02, .05, .7); cairo_paint(c); text(c, ww / 2., wh / 2., wh / 18., .5, "Lade Karte …", .4, .95, 1, 1); loading = 2; }
     return TRUE;
 }
+static void mouse_look(float dx, float dy) {                        // Mausbewegung in Bildpunkten
+    if (!P.alive || over) return;
+    const float ms = (zoom ? .0007f : .0023f) * cfg_mouse * .01f; P.yaw = wrap(P.yaw + dx * ms); P.pitch = clampf(P.pitch - dy * ms, -.75f, .75f);
+}
 static gint64 ticked;
 static gboolean tick(GtkWidget *w, GdkFrameClock *fc, gpointer d) {
     (void)d; (void)fc;
@@ -3796,7 +3900,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *fc, gpointer d) {
         int cx, cy; double x, y; centre(&cx, &cy);
         gdk_device_get_position_double(pointer(), NULL, &x, &y);
         if (fabs(x - cx) >= .5 || fabs(y - cy) >= .5) {
-            if (P.alive && !over) { float ms = zoom ? .0007f : .0023f; P.yaw = wrap(P.yaw + (x - cx) * ms); P.pitch = clampf(P.pitch - (y - cy) * ms, -.75f, .75f); }
+            mouse_look(x - cx, y - cy);
             gdk_device_warp(pointer(), gtk_widget_get_screen(area), cx, cy);
         }
     }
@@ -3810,34 +3914,39 @@ static gboolean background(gpointer d) {                            // Server we
     (void)d; if (g_get_monotonic_time() - ticked > 60000) step();
     return G_SOURCE_CONTINUE;
 }
+static guint base_key(const GdkEventKey *e) {                       // Tastenwert ohne Umschalt und Feststelltaste
+    guint k = e->keyval;
+    if (e->hardware_keycode && area) { guint q; if (gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(gtk_widget_get_display(area)), e->hardware_keycode, 0, e->group, &q, NULL, NULL, NULL)) k = q; }
+    return key_norm(k);
+}
 static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
     (void)w; (void)d;
-    gboolean dn = e->type == GDK_KEY_PRESS; int k = -1;
+    gboolean dn = e->type == GDK_KEY_PRESS; int k = -1; const guint kv = base_key(e);
+    if (dn && !captured && grab) { grab_key(kv); return TRUE; }
     if (dn && !captured && edit && edit_key(e)) return TRUE;
     if (dn && !captured && menu_key(gdk_keyval_to_lower(e->keyval))) return TRUE;
-    switch (gdk_keyval_to_lower(e->keyval)) {
-    case GDK_KEY_w: k = K_W; break;
-    case GDK_KEY_a: k = K_A; break;
-    case GDK_KEY_s: k = K_S; break;
-    case GDK_KEY_d: k = K_D; break;
-    case GDK_KEY_Shift_L: case GDK_KEY_Shift_R: k = K_SHIFT; break;
+    switch (action_of(kv)) {
+    case A_FWD: k = K_W; break;
+    case A_LEFT: k = K_A; break;
+    case A_BACK: k = K_S; break;
+    case A_RIGHT: k = K_D; break;
+    case A_RUN: k = K_SHIFT; break;
+    case A_USE: k = K_USE; break;
+    case A_SHOOT: if (dn && captured && !trigger) click = TRUE; trigger = dn && captured; return TRUE;
+    case A_JUMP: if (dn && captured) jump(); return TRUE;
+    case A_NADE: if (dn && captured) throw_request(); return TRUE;
+    case A_LAST: if (dn && captured) select_weapon(P.lastw); return TRUE;
+    case A_RELOAD: if (dn && captured) start_reload(); return TRUE;
+    case A_MUTE: if (dn) { set_mute(!muted); cfg_save(); } return TRUE;
+    case A_FULL: if (dn) { fullscreen = !fullscreen; apply_fullscreen(); cfg_save(); } return TRUE;
+    }
+    if (k < 0) switch (kv) {                                        // fest belegt, siehe key_fixed()
     case GDK_KEY_Left: k = K_LEFT; break;
     case GDK_KEY_Right: k = K_RIGHT; break;
     case GDK_KEY_Up: k = K_UP; break;
     case GDK_KEY_Down: k = K_DOWN; break;
-    case GDK_KEY_Control_L: case GDK_KEY_Control_R: if (dn && captured && !trigger) click = TRUE; trigger = dn && captured; return TRUE;
-    case GDK_KEY_space: if (dn && captured) jump(); return TRUE;
-    case GDK_KEY_e: k = K_USE; break;
-    case GDK_KEY_g: if (dn && captured) throw_request(); return TRUE;
-    case GDK_KEY_q: if (dn && captured) select_weapon(P.lastw); return TRUE;
-    case GDK_KEY_r: if (dn && captured) start_reload(); return TRUE;
-    case GDK_KEY_m: if (dn) { set_mute(!muted); cfg_save(); } return TRUE;
-    case GDK_KEY_4: case GDK_KEY_5: if (dn && captured) select_weapon(e->keyval - GDK_KEY_1); return TRUE;
-    case GDK_KEY_1: case GDK_KEY_2: case GDK_KEY_3: if (dn && captured) select_weapon(e->keyval - GDK_KEY_1); else if (dn && !captured && !client) { diff = e->keyval - GDK_KEY_1; cfg_save(); } return TRUE;
+    case GDK_KEY_1: case GDK_KEY_2: case GDK_KEY_3: case GDK_KEY_4: case GDK_KEY_5: if (dn && captured) select_weapon(kv - GDK_KEY_1); return TRUE;
     case GDK_KEY_Escape: if (dn) set_capture(FALSE); return TRUE;
-    case GDK_KEY_F11:
-        if (dn) { fullscreen = !fullscreen; apply_fullscreen(); cfg_save(); }
-        return TRUE;
     default: return FALSE;
     }
     keys[k] = dn && captured;
@@ -3877,10 +3986,14 @@ static gboolean on_blur(GtkWidget *w, GdkEvent *e, gpointer d) { (void)w; (void)
 static void shot(const char *dir, const char *n, int w, int h);
 static void run_net(float sec) { for (gint64 e = g_get_monotonic_time() + sec * 1e6; g_get_monotonic_time() < e;) { step(); g_usleep(8000); } }
 #define UNTIL(c, sec) do { gint64 e_ = g_get_monotonic_time() + (sec) * 1e6; while (!(c) && g_get_monotonic_time() < e_) { step(); g_usleep(8000); } } while (0)
+static void set_slots(int ki, int net, gboolean grp_) {              // erst KI, dann Netzwerk, Rest geschlossen; grp_: abwechselnd Rot und Blau
+    for (int i = 0; i < MAXP; i++) slot[i] = (Slot){!i ? SL_LAN : i <= ki ? SL_KI : i <= ki + net ? SL_LAN : SL_OFF, NROB, grp_ ? 1 + i % 2 : 0};
+    memcpy(live, slot, sizeof live);
+}
 static int nettest(const char *dir, int mode) {                       // 0 = Verbindung und Schüsse, 1 = Granate und Bombe, 2 = Serverausfall, 3 = Bots und Gruppen
     int bad = 0; pid_t kid, zeuge = 0; fflush(stdout);
     #define NCHECK(c, ...) do { gboolean o_ = (c); printf("%s  LAN: ", o_ ? "OK    " : "FEHLER"); printf(__VA_ARGS__); puts(""); bad += !o_; } while (0)
-    port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; cfg_bots = 0;
+    port_base = 46454 + mode * 20; cfg_map = MAP_HALL; set_map(MAP_HALL); started = captured = FALSE; memset(pl, 0, sizeof pl); memset(keys, 0, sizeof keys); trigger = FALSE; set_slots(0, 2, FALSE);
     if (mode == 2) goto absturz;
     if (mode == 3) goto gruppen;
     if (!(kid = fork())) {                                          // Gastgeber steht still in der Mitte
@@ -3956,43 +4069,44 @@ ende:
     if (zeuge) { for (int i = 0; i < 700 && waitpid(zeuge, &st, WNOHANG) == 0; i++) run_net(.02f); NCHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "Bombe explodiert, nachdem ihr Leger gegangen ist: anderer Gast bleibt verbunden (Status %d)", WEXITSTATUS(st)); st = -1; }
     for (int i = 0; i < 300 && waitpid(kid, &st, WNOHANG) == 0; i++) run_net(.02f);
     NCHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "Gastgeber läuft nach dem Austritt normal weiter (Status %d)", WEXITSTATUS(st));
-    cfg_bots = 1;
+    set_slots(1, 0, FALSE);
     return bad;
-gruppen:                                                            // Gastgeber (Rot) mit drei Bots und genau einem freien Platz
+gruppen:                                                            // Gastgeber (Rot) mit drei Bots und genau einem Netzwerk-Platz (Blau)
     if (!(kid = fork())) {
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); net_init(); cfg_max = 5; cfg_bots = 3; cfg_mode = 1; cfg_team = 1; menu_action(M_HOST); int joined = 0; gint64 end = g_get_monotonic_time() + 60e6;
+        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); set_slots(3, 1, FALSE); net_init(); for (int i = 0; i < 5; i++) slot[i].team = (int[]){1, 1, 2, 2, 2}[i]; slot[1].fig = slot[2].fig = RO_CHRIS; menu_action(M_START); int joined = 0; gint64 t1 = g_get_monotonic_time(), end = g_get_monotonic_time() + 60e6;
         while (g_get_monotonic_time() < end) {
             step(); g_usleep(8000);
-            for (int i = 1; i < MAXP; i++) if (pl[i].active) { joined = 1; if (want[i] && want[i] != team[i] && pl[i].alive) hurt_player(i, 999, NOONE, C_C4); }      // Wechsel gilt ab dem Wiedereinstieg
+            for (int i = 1; i < MAXP; i++) if (pl[i].active) { joined = 1; }
+            if (tscore[1] + tscore[2] == 0) t1 = g_get_monotonic_time();
+            if (joined && nclients() && g_get_monotonic_time() - t1 > 5e6) { slot[4].kind = SL_OFF; new_game(); }      // Platz schließen: Gast muss gehen
             if (joined && !nclients()) { run_net(.5f); _exit(nbots == 3 && teams && humans() == 1 ? 0 : 3); }
         }
         _exit(4);
     }
-    g_strlcpy(cfg_name, "Gast", NAMELEN); cfg_team = 2; net_init(); page = 2; f = NULL;
+    g_strlcpy(cfg_name, "Gast", NAMELEN); set_slots(1, 0, FALSE); net_init(); page = 2; f = NULL;
     for (int i = 0; i < 300 && !f; i++) { FIND(); run_net(.01f); }
-    NCHECK(f && f->players == 1 && f->max == 2 && f->bots == 3 && f->teams, "Suche zeigt Plätze, Bots und Gruppen (%d/%d, %d Bots)", f ? f->players : 0, f ? f->max : 0, f ? f->bots : 0);
+    NCHECK(f && f->players == 1 && f->max == 2 && f->bots == 3 && f->teams, "Suche zeigt Plätze, Bots und Teams (%d/%d, %d Bots)", f ? f->players : 0, f ? f->max : 0, f ? f->bots : 0);
     if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
-    shot(dir, "lan_suche", 1280, 720); page = 4; cfg_max = 6; cfg_bots = 3; cfg_mode = 1; cfg_ki = 0x16; sel = R_SLOT + 1; shot(dir, "lan_eigenes", 1280, 720); page = 2;
+    shot(dir, "lan_suche", 1280, 720); page = 2;
     g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
     NCHECK(MW == 32 && MH == 25, "Gast hat dieselbe Kartengröße wie der Gastgeber (%d × %d)", MW, MH);
-    NCHECK(client && nbots == 3 && teams && grp(me) == 2 && grp(0) == 1, "Gast ist in seiner Gruppe, Gastgeber in der anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
+    NCHECK(client && nbots == 3 && teams && me == 4 && grp(me) == 2 && grp(0) == 1, "Gast bekommt Platz 5 und dessen Team, der Gastgeber ist im anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
     if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     int rot = 0, blau = 0, st3 = -1; EACH_ID(i) { rot += grp(i) == 1; blau += grp(i) == 2; }
-    NCHECK(rot + blau == 5 && rot >= 2 && blau >= 2 && strcmp(who_name(KI), who_name(KI + 1)) && strcmp(who_name(KI + 1), who_name(KI + 2)), "Bots verteilen sich auf die Gruppen (Rot %d, Blau %d): %s, %s, %s", rot, blau, who_name(KI), who_name(KI + 1), who_name(KI + 2));
+    NCHECK(rot == 2 && blau == 3 && foes[0] == RO_CHRIS && foes[1] == RO_CHRIS && strcmp(who_name(KI), who_name(KI + 1)) && strcmp(who_name(KI + 1), who_name(KI + 2)), "Bots haben die gewählten Figuren und Teams (Rot %d, Blau %d): %s, %s, %s", rot, blau, who_name(KI), who_name(KI + 1), who_name(KI + 2));
     run_net(1); shot(dir, "lan_gruppen", 1280, 720);
     int port3 = f->port; fflush(stdout);
     if (!(zeuge = fork())) {                                        // der einzige Platz ist belegt
         for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
-        close(up.fd); up.fd = -1; client = FALSE; me = 0; my_port = 0; net_msg[0] = 0; g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", port3); menu_action(M_CONN); UNTIL(client || strstr(net_msg, "voll"), 5); _exit(!client && strstr(net_msg, "voll") ? 0 : 1);
+        close(up.fd); up.fd = -1; client = FALSE; me = 0; my_port = 0; net_msg[0] = 0; g_snprintf(cfg_ip, NAMELEN, "127.0.0.1:%d", port3); menu_action(M_CONN); UNTIL(client || strstr(net_msg, "kein Netzwerk-Platz"), 5); _exit(!client && strstr(net_msg, "kein Netzwerk-Platz") ? 0 : 1);
     }
     for (int i = 0; i < 400 && waitpid(zeuge, &st3, WNOHANG) == 0; i++) run_net(.02f);
     NCHECK(WIFEXITED(st3) && WEXITSTATUS(st3) == 0 && client, "Ein weiterer Gast wird abgewiesen, weil alle Plätze belegt sind (Status %d)", WEXITSTATUS(st3));
-    change(R_GRP, -1); UNTIL(grp(me) == 1 && P.alive, 8); NCHECK(client && cfg_team == 1 && grp(me) == 1 && P.alive, "Gruppenwechsel gilt nach dem Wiedereinstieg (%s)", TN2[grp(me)]);
-    UNTIL(tscore[1] + tscore[2] > 0 || !client, 40); NCHECK(client && tscore[1] + tscore[2] > 0, "Gruppen sammeln gemeinsame Punkte (Rot %d, Blau %d)", tscore[1], tscore[2]);
-    menu_action(M_CONN); NCHECK(!client && !teams && !hosting, "Nach dem Trennen sind Gruppen wieder aus"); run_net(.1f); NCHECK(nbots == 1, "Allein gibt es wieder genau einen KI-Gegner");
+    UNTIL(tscore[1] + tscore[2] > 0 || !client, 40); NCHECK(client && tscore[1] + tscore[2] > 0, "Teams sammeln gemeinsame Punkte (Rot %d, Blau %d)", tscore[1], tscore[2]);
+    UNTIL(!client, 40); NCHECK(!client && !teams && !hosting && strstr(net_msg, "geschlossen"), "Platz geschlossen: %s", net_msg); run_net(.1f); NCHECK(nbots == 1, "Allein gibt es wieder genau einen KI-Gegner");
     st3 = -1; for (int i = 0; i < 300 && waitpid(kid, &st3, WNOHANG) == 0; i++) run_net(.02f);
     NCHECK(WIFEXITED(st3) && WEXITSTATUS(st3) == 0, "Beim Gastgeber spielen die Bots weiter (Status %d)", WEXITSTATUS(st3));
-    cfg_bots = 1; cfg_mode = cfg_team = 0; cfg_max = MAXP; return bad;
+    set_slots(1, 0, FALSE); return bad;
 absturz:                                                            // Gast erlebt, dass der Server verschwindet
     net_init(); page = 2;
     if (!(kid = fork())) { close(lfd); close(dfd); my_port = 0; cfg_map = MAP_ISLAND; net_init(); menu_action(M_START); run_net(20); _exit(0); }
@@ -4000,7 +4114,7 @@ absturz:                                                            // Gast erle
     menu_action(M_CONN); UNTIL(client && P.alive, 5); gboolean was = client; NCHECK(was && cur_map == MAP_ISLAND && !blocked(P.x, P.y, .2f), "Gast übernimmt die Karte des Servers (%s)", MAPS[cur_map].name); kill(kid, SIGKILL); waitpid(kid, NULL, 0); UNTIL(!client, 5);
     NCHECK(was && !client && page == 2, "Serverabsturz erkannt: %s", net_msg);
     g_strlcpy(cfg_ip, "abc", NAMELEN); menu_action(M_CONN); NCHECK(up.fd < 0, "Ungültige Adresse: %s", net_msg);
-    cfg_bots = 1;
+    set_slots(1, 0, FALSE);
     return bad;
 }
 
@@ -4019,15 +4133,16 @@ static void shot(const char *dir, const char *n, int w, int h) {
 static void press(guint kv, gboolean dn) {
     GdkEventKey e = {.type = dn ? GDK_KEY_PRESS : GDK_KEY_RELEASE, .keyval = kv}; on_key(NULL, &e, NULL);
 }
-/* Viele Bots ohne Menschen: kämpfen, hängen nicht fest, verletzen die eigene Gruppe nicht */
+/* Viele Bots ohne Menschen: kämpfen, hängen nicht fest, verletzen das eigene Team nicht */
 static int bottest(int m) {
-    int bad = 0, bombs = 0; hosting = started = TRUE; captured = TRUE; cfg_max = 8; cfg_bots = 7; cfg_map = m; cfg_foe = NROB; diff = 1; pl[0].active = FALSE;
+    int bad = 0, bombs = 0; hosting = started = TRUE; captured = TRUE; cfg_map = m; diff = 1; pl[0].active = FALSE;
     for (int mode = 0; mode < 2; mode++) {
-        cfg_mode = mode; started = FALSE; pl[0].active = pl[0].alive = FALSE; new_game(); int r = team_size(1, -1), b = team_size(2, -1), kills = 0, own = 0, plant = 0, rounds = 0, fr[MAXBOT] = {0}, stuck = 0, bs = 0; float sx[MAXBOT] = {0}, sy[MAXBOT] = {0}, st[MAXBOT] = {0}; double worst = 0, sum = 0; gboolean al[MAXBOT] = {0}; const int N = 240 * 60;
-        NCHECK(nbots == 7 && (mode ? r + b == 7 && abs(r - b) == 1 : !teams), "%s, %s: 7 Bots (Rot %d, Blau %d)", MAPS[m].name, mode ? "Gruppen" : "jeder gegen jeden", r, b);
+        set_slots(7, 0, mode); started = FALSE; pl[0].active = pl[0].alive = FALSE; new_game(); int r = 0, b = 0, kills = 0, own = 0, plant = 0, rounds = 0, fr[MAXBOT] = {0}, stuck = 0, bs = 0; float sx[MAXBOT] = {0}, sy[MAXBOT] = {0}, st[MAXBOT] = {0}; double worst = 0, sum = 0; gboolean al[MAXBOT] = {0}; const int N = 240 * 60;
+        for (int i = 0; i < nbots; i++) { r += grp(KI + i) == 1; b += grp(KI + i) == 2; }
+        NCHECK(nbots == 7 && (mode ? r + b == 7 && abs(r - b) == 1 : !teams), "%s, %s: 7 Bots (Rot %d, Blau %d)", MAPS[m].name, mode ? "Teams" : "jeder gegen jeden", r, b);
         for (int k = 0; k < N; k++) {
             gint64 a = g_get_monotonic_time();
-            gboolean o = over; update(1 / 60.f); double ms = (g_get_monotonic_time() - a) / 1e3; sum += ms; worst = MAX(worst, ms);
+            gboolean o = over; if (over) new_game(); else update(1 / 60.f); double ms = (g_get_monotonic_time() - a) / 1e3; sum += ms; worst = MAX(worst, ms);
             if (o && !over) rounds++;
             plant += bomb.state == B_PLANTED && bs != B_PLANTED; bs = bomb.state; if (over) continue;
             for (int i = 0; i < 7; i++) {
@@ -4042,15 +4157,15 @@ static int bottest(int m) {
     }
     NCHECK(bombs > 0 || m, "Bots legen auch im Getümmel Bomben (%d)", bombs);
     for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
-    up.fd = -1; menu_action(M_HEND); NCHECK(!hosting && !started && !teams && nbots == 1, "LAN-Spiel beenden: wieder ein einzelner KI-Gegner");
-    /* Plätze: Anzahl wählen, einzeln zwischen KI und LAN umschalten, Karte wächst mit */
-    cfg_max = 2; cfg_bots = 1; cfg_ki = 1; gboolean pok = size_for(cfg_max) == 0; change(R_MAX, -1); pok &= cfg_max == 2; for (int i = 0; i < 9; i++) change(R_MAX, 1);
-    pok &= cfg_max == MAXP && cfg_bots == 1 && seats() == 7; change(R_SLOT + 3, 1); change(R_SLOT + 6, 1); pok &= cfg_bots == 3 && seats() == 5 && cfg_ki == 0x49; change(R_SLOT, 1); pok &= cfg_bots == 2 && cfg_ki == 0x48;
-    for (int i = 0; i < 3; i++) change(R_MAX, -1);
-    pok &= cfg_max == 5 && cfg_bots == 1; change(R_SLOT + 5, 1); pok &= cfg_bots == 1; NCHECK(pok, "Plätze: 1 bis 7 wählbar, jeder einzeln KI oder LAN");
-    for (int q = 0; q < 3; q++) { cfg_max = (int[]){3, 5, 8}[q]; cfg_bots = cfg_max - 1; menu_action(M_HOST); NCHECK(MW == BW + 8 * q && nbots == cfg_max - 1 && P.alive, "%d Teilnehmer: %s mit %d × %d Feldern", cfg_max, MAPS[cur_map].name, MW, MH); menu_action(M_HEND); }
-    cfg_max = 4; cfg_bots = 2; menu_action(M_HOST); update(1 / 60.f); NCHECK(hosting && started && captured && teams && nbots == 2 && P.alive && grp(0), "Eigenes Spiel starten: 2 Bots und du (%s)", TN2[grp(0)]);
-    menu_action(M_HEND); set_capture(FALSE); cfg_max = MAXP; cfg_bots = 1; cfg_mode = 0; return bad;
+    up.fd = -1; pl[0].active = TRUE;
+    set_slots(1, 1, FALSE); started = FALSE; menu_action(M_START); NCHECK(hosting && started && captured && lan() && P.alive && nbots == 1 && seats() == 2, "Runde mit Netzwerk-Platz: Spiel ist im LAN offen");
+    menu_action(M_HEND); NCHECK(!hosting && !started && nbots == 1, "LAN-Spiel beenden: zurück im Menü");
+    for (int q = 2; q <= MAXP; q++) { set_slots(q - 1, 0, FALSE); started = FALSE; menu_action(M_START); NCHECK(MW == BW + 8 * size_for(q) && nbots == q - 1 && P.alive && !lan(), "%d Teilnehmer: %s mit %d × %d Feldern, %d Bots ohne LAN", q, MAPS[cur_map].name, MW, MH, nbots); }
+    set_slots(3, 0, TRUE); started = FALSE; menu_action(M_START); int fr = P.frags; for (int i = 0; i < 3; i++) hurt(KI + i, 50, me, W_RIFLE); hurt(me, 50, KI + 1, W_RIFLE);      // Plätze 1 bis 4: Rot, Blau, Rot, Blau
+    NCHECK(teams && grp(me) == 1 && bots[0].hp == 50 && bots[1].hp == 100 && bots[2].hp == 50 && P.hp == 100 && P.frags == fr, "Im selben Team kein Schaden, im anderen schon");
+    hurt(KI, 999, me, W_RIFLE); NCHECK(tscore[1] == 1 && P.frags == 1, "Abschuss zählt für das Team");
+    slot[0].team = slot[1].team = slot[2].team = slot[3].team = 1; set_capture(FALSE); menu_action(M_START); NCHECK(!captured && !slots_ok(), "Alle im selben Team: Start ist gesperrt");
+    started = FALSE; set_capture(FALSE); set_slots(1, 0, FALSE); new_game(); return bad;
 }
 static int selftest(const char *dir, const char *part) {            // part: basis, ki0–ki2, netz, tempo oder NULL = alles
     int bad = 0;
@@ -4062,24 +4177,42 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     CLICK(M_SET, .5f); CHECK(page == 1, "Klick öffnet Einstellungen");
     shot(dir, "einstellungen", 1280, 720);
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir);
-    CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_RES, .2f); CLICK(R_TEX, .2f); CLICK(R_FOV, 1); CLICK(R_BRI, .8f); CLICK(R_FPS, .8f); CLICK(R_GPU, .8f); CHECK(!cfg_gpu, "Berechnung per Maus auf CPU"); CLICK(R_AA, .9f); CHECK(cfg_aa == 2, "Kantenglättung per Maus auf Maximal");
+    CHECK(tab == 0, "Einstellungen beginnen mit dem Reiter Audio"); CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_SND + V_STEP, .25f); CLICK(R_SND + V_SHOT, .75f); CLICK(R_SND + V_REST, 0); CHECK(cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Regler für Laufen, Schüsse und übrige Geräusche"); CLICK(M_TAB + 1, .5f); CHECK(tab == 1, "Reiter Grafik per Maus"); shot(dir, "grafik", 1280, 720);
+    CLICK(R_RES, .2f); CLICK(R_TEX, .2f); CLICK(R_FOV, 1); CLICK(R_BRI, .8f); CLICK(R_FPS, .8f); CLICK(R_GPU, .8f); CHECK(!cfg_gpu, "Berechnung per Maus auf CPU"); CLICK(R_AA, .9f); CHECK(cfg_aa == 2, "Kantenglättung per Maus auf Maximal");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_tex == 1 && cfg_fov == 110 && cfg_bri == 130 && cfg_fps, "Alle Regler reagieren auf die Maus");
-    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_gpu = TRUE; cfg_load(); CHECK(!cfg_gpu, "CPU-Wahl gespeichert und geladen");
+    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_snd[0] = cfg_snd[1] = cfg_snd[2] = 7; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_gpu = TRUE; cfg_load(); CHECK(!cfg_gpu, "CPU-Wahl gespeichert und geladen");
+    CHECK(cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Geräuschregler gespeichert und geladen");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_fov == 110 && cfg_aa == 2, "Einstellungen gespeichert und geladen");
     shot(dir, "geaendert", 1280, 720);
+    CLICK(M_RESET, .1f); CHECK(cfg_vol == 30 && muted, "Standardwerte gelten nur für den offenen Reiter");
+    sel = M_TAB + 1; press(GDK_KEY_Left, TRUE); CHECK(tab == 0 && sel == M_TAB, "Reiter per Pfeiltaste"); shot(dir, "audio", 1280, 720); press(GDK_KEY_Down, TRUE); CHECK(sel == R_MUTE, "Pfeil runter führt vom Reiter in die Liste");
     sel = R_VOL; press(GDK_KEY_Right, TRUE); CHECK(cfg_vol == 35, "Regler per Pfeiltaste");
-    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
+    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && cfg_snd[V_STEP] == 100 && cfg_snd[V_SHOT] == 100 && cfg_snd[V_REST] == 100 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
+    CLICK(M_TAB + 2, .5f); shot(dir, "tasten", 1280, 720); CLICK(M_KEY + A_NADE, .5f); CHECK(grab == A_NADE + 1, "Klick wartet auf die neue Taste"); press(GDK_KEY_f, TRUE); CHECK(!grab && keymap[A_NADE] == GDK_KEY_f, "Granate liegt auf F");
+    CLICK(M_KEY + A_FWD, .5f); press(GDK_KEY_E, TRUE); CHECK(keymap[A_FWD] == GDK_KEY_e && keymap[A_USE] == GDK_KEY_w, "Belegte Taste: beide Aktionen tauschen"); shot(dir, "tasten2", 1280, 720);
+    CLICK(M_KEY + A_JUMP, .5f); press(GDK_KEY_3, TRUE); CHECK(!grab && keymap[A_JUMP] == GDK_KEY_space && key_msg[0], "Fest belegte Taste wird abgelehnt"); CLICK(M_KEY + A_JUMP, .5f); press(GDK_KEY_Escape, TRUE); CHECK(!grab && page == 1 && keymap[A_JUMP] == GDK_KEY_space, "Esc bricht die Tastenwahl ab");
+    keys_reset(); cfg_load(); CHECK(keymap[A_NADE] == GDK_KEY_f && keymap[A_FWD] == GDK_KEY_e && keymap[A_USE] == GDK_KEY_w, "Tasten gespeichert und geladen");
+    captured = TRUE; press(GDK_KEY_e, TRUE); gboolean kw = keys[K_W] && !keys[K_USE]; press(GDK_KEY_e, FALSE); CHECK(kw && !keys[K_W], "Neue Taste wirkt im Spiel"); captured = FALSE;
+    CLICK(M_RESET, .5f); CHECK(keymap[A_NADE] == GDK_KEY_g && keymap[A_FWD] == GDK_KEY_w && keymap[A_USE] == GDK_KEY_e, "Standardtasten");
+    CLICK(M_TAB + 3, .5f); CHECK(tab == 3, "Reiter Maus per Maus"); shot(dir, "maus", 1280, 720); CLICK(R_MOUSE, 1); CHECK(cfg_mouse == 300, "Mausgeschwindigkeit per Regler"); sel = R_MOUSE; press(GDK_KEY_Left, TRUE); cfg_mouse = 7; cfg_load(); CHECK(cfg_mouse == 295, "Mausgeschwindigkeit gespeichert und geladen");
+    { float d[3]; gboolean al = P.alive; P.alive = TRUE; for (int i = 0; i < 3; i++) { cfg_mouse = (int[]){50, 100, 200}[i]; P.yaw = 0; mouse_look(100, 0); d[i] = P.yaw; } P.yaw = 0; P.alive = al; CHECK(fabsf(d[1] - .23f) < .001f && fabsf(d[0] * 2 - d[1]) < .001f && fabsf(d[2] - d[1] * 2) < .001f, "Umsehen bei 50, 100 und 200 %%: %.3f, %.3f, %.3f", d[0], d[1], d[2]); }
+    CLICK(M_RESET, .5f); CHECK(cfg_mouse == 100, "Standardwert der Maus"); cfg_save(); tab = 0;
     press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück");
     g_free(cfg_path); cfg_path = NULL;
-    render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Figurenauswahl");
+    render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Spielertabelle");
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir); render(); shot(dir, "auswahl", 1280, 720);
-    CLICK(R_ROB, .95f); CLICK(R_ROB, .95f); CLICK(R_FOE, .95f); CLICK(R_MAP, .95f); CLICK(R_MAP, .95f); CHECK(cfg_map == MAP_HILLS, "Karte per Maus gewählt"); CHECK(cfg_rob == RO_ELFI && prob[0] == RO_ELFI && cfg_foe == 0, "Figur per Maus gewählt (%s gegen %s)", ROB[cfg_rob].name, ROB[cfg_foe % NROB].name);
-    sel = M_START; press(GDK_KEY_Left, TRUE); CHECK(cfg_rob == RO_FRED, "Figur per Pfeiltaste"); sel = R_FOE; press(GDK_KEY_Left, TRUE); CHECK(cfg_foe == NROB, "Gegner auf Zufall"); press(GDK_KEY_Left, TRUE);
-    cfg_rob = cfg_foe = cfg_map = 0; cfg_load(); CHECK(cfg_rob == RO_FRED && cfg_foe == RO_JOHNNY && cfg_map == MAP_HILLS, "Figuren- und Kartenwahl gespeichert und geladen"); shot(dir, "auswahl2", 1280, 720);
-    g_free(cfg_path); cfg_path = NULL; CLICK(M_START, .5f); CHECK(started && captured && foe == RO_JOHNNY && cur_map == MAP_HILLS, "Los geht\u2019s startet die Runde gegen %s (%s)", ROB[foe].name, MAPS[cur_map].name);
+    { gboolean weg = TRUE; for (int i = 0; i < nhits; i++) weg &= hits[i].id != R_FIG + 2 && hits[i].id != R_TEAM + 2 && hits[i].id != R_TYP; CHECK(weg && slot_count(slot, SL_OFF) == 6, "Tabelle: acht Plätze, geschlossene haben weder Figur noch Team"); }
+    CLICK(R_FIG, .95f); CLICK(R_FIG, .95f); CLICK(R_FIG + 1, .95f); CLICK(R_MAP, .95f); CLICK(R_MAP, .95f); CHECK(cfg_map == MAP_HILLS, "Karte per Maus gewählt"); CHECK(cfg_rob == RO_ELFI && prob[0] == RO_ELFI && slot[1].fig == 0, "Figur per Maus gewählt (%s gegen %s)", ROB[cfg_rob].name, ROB[slot[1].fig % NROB].name);
+    sel = M_START; press(GDK_KEY_Left, TRUE); CHECK(cfg_rob == RO_FRED, "Figur per Pfeiltaste"); sel = R_FIG + 1; press(GDK_KEY_Left, TRUE); CHECK(slot[1].fig == NROB, "Gegner auf Zufall"); press(GDK_KEY_Left, TRUE);
+    CLICK(R_TYP + 2, .2f); CHECK(slot[2].kind == SL_LAN && seats() == 2, "Platz 3 für einen Netzwerkspieler"); CLICK(R_TYP + 3, .8f); CHECK(slot[3].kind == SL_KI && round_size() == 1, "Platz 4 für die KI, Karte wächst mit");
+    shot(dir, "plaetze", 1280, 720); CLICK(R_TEAM, .8f); CLICK(R_TEAM + 1, .2f); CLICK(R_TEAM + 2, .8f); CLICK(R_FIG + 3, .8f); CHECK(slot[0].team == 1 && slot[1].team == 2 && slot[2].team == 1 && slot[3].team == 0 && slot[3].fig == 0, "Teams und Figuren je Zeile wählbar"); my_port = PORT_BASE; g_strlcpy(my_addr, "192.168.1.20", sizeof my_addr); shot(dir, "teams", 1280, 720); my_port = 0; my_addr[0] = 0;
+    sel = R_FIG + 1; press(GDK_KEY_Down, TRUE); CHECK(sel == R_FIG + 3, "Pfeil runter bleibt in der Spalte und überspringt Zeilen ohne Figur"); press(GDK_KEY_Down, TRUE); CHECK(sel == R_MAP, "Unter der Tabelle folgt die Karte");
+    cfg_rob = cfg_map = 0; set_slots(1, 0, FALSE); cfg_load(); CHECK(cfg_rob == RO_FRED && slot[1].fig == RO_JOHNNY && cfg_map == MAP_HILLS && slot[1].team == 2 && slot[2].kind == SL_LAN && slot[3].kind == SL_KI, "Plätze und Karte gespeichert und geladen"); set_slots(1, 0, FALSE); slot[1].fig = RO_JOHNNY; shot(dir, "auswahl2", 1280, 720);
+    g_free(cfg_path); cfg_path = NULL; set_slots(0, 0, FALSE); shot(dir, "kein_gegner", 1280, 720); CLICK(M_START, .5f); CHECK(!started && page == 3, "Ohne Gegner startet keine Runde"); set_slots(1, 0, FALSE); slot[1].fig = RO_JOHNNY;
+    CLICK(M_START, .5f); CHECK(started && captured && foe == RO_JOHNNY && cur_map == MAP_HILLS, "Spiel starten: Runde gegen %s (%s)", ROB[foe].name, MAPS[cur_map].name);
     set_capture(FALSE); page = 3; cfg_map = MAP_HALL; shot(dir, "auswahl3", 1280, 720); CLICK(M_START, .5f); CHECK(cur_map == MAP_HALL && captured, "Andere Karte in der Pause startet eine neue Runde");
-    set_capture(FALSE); shot(dir, "pause", 1280, 720); CLICK(M_ROBOT, .5f); CHECK(page == 3, "Figurwechsel in der Pause"); shot(dir, "auswahl3", 1280, 720); int k0 = P.frags = 3; CLICK(M_START, .5f); CHECK(captured && P.frags == k0, "Runde läuft nach dem Wechsel weiter");
-    cfg_foe = NROB; unsigned rs = 0; for (int i = 0; i < 200; i++) { spawn_enemy(); rs |= 1u << foe; } CHECK(rs == (1u << NROB) - 1, "Zufall bringt alle %d Figuren", NROB);
+    set_capture(FALSE); shot(dir, "pause", 1280, 720); CLICK(M_ROBOT, .5f); CHECK(page == 3, "Spielertabelle in der Pause"); shot(dir, "auswahl3", 1280, 720); int k0 = P.frags = 3; CLICK(M_START, .5f); CHECK(captured && P.frags == k0, "Runde läuft nach dem Wechsel weiter");
+    set_slots(1, 0, FALSE); unsigned rs = 0; for (int i = 0; i < 200; i++) { spawn_enemy(); rs |= 1u << foe; } CHECK(rs == (1u << NROB) - 1, "Zufall bringt alle %d Figuren", NROB);
     }
     started = captured = TRUE; new_game();
     if (PART("basis")) {

@@ -201,8 +201,8 @@ void main() { float r = length(q); if (r >= 1.) discard; float st = .45 + .55 * 
 //@select_fs
 out vec4 o;
 void main() {                                                       // Bühne der Figurenauswahl
-    vec2 q = pix() - .5; float u = min(uView.y / 720., uView.x / 900.), foot = (uView.y - 720. * u) / 2. + 472. * u, v = q.y / uView.y, k = 10. + 16. * v, gl = 0., rim = 0.;
-    for (float s = -1.; s < 2.; s += 2.) { float dx = (q.x - uView.x * .5 - s * 205. * u) / (150. * u), dy = (q.y - foot) / (30. * u), d = sqrt(dx * dx + dy * dy), hy = (q.y - foot + 170. * u) / (300. * u), h = dx * dx * .55 + hy * hy; gl += exp(-h * 2.2) * 34.; rim += exp(-(d - 1.) * (d - 1.) * 380.) * 150.; if (d < 1.) gl += 16.; }
+    vec2 q = pix() - .5; float u = min(uView.y / 720., uView.x / 900.), foot = (uView.y - 720. * u) / 2. + 430. * u, v = q.y / uView.y, k = 10. + 16. * v, gl = 0., rim = 0.;
+    { float dx = (q.x - uView.x * .5 - 290. * u) / (150. * u), dy = (q.y - foot) / (30. * u), d = sqrt(dx * dx + dy * dy), hy = (q.y - foot + 170. * u) / (300. * u), h = dx * dx * .55 + hy * hy; gl += exp(-h * 2.2) * 34.; rim += exp(-(d - 1.) * (d - 1.) * 380.) * 150.; if (d < 1.) gl += 16.; }
     float n = fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453); o = vec4(vec3(k * .7 + gl * .55 + rim * .2 + n, k + gl * .8 + rim * .8 + n, k * 1.35 + gl + rim + n) / 255., 1);
 }
 //@final_fs
