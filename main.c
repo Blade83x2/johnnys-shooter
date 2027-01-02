@@ -4313,6 +4313,61 @@ static int bilder(const char *dir) {
     set_slots(1, 0, FALSE); cfg_map = MAP_ISLAND; new_game(); P.x = 15.6f; P.y = 6.4f; P.yaw = 1.9f; page = 1; tab = 0; sel = R_SMODE; int m, c; pa_simple *pa = audio_open(SM_AUTO, &m, &c); if (pa) pa_simple_free(pa);
     shot(dir, "einstellungen", 1280, 720); return 0;
 }
+/* Fotostudio für models/README.md (make modellbilder): jedes Modell einzeln, vom CPU-Renderer mit den echten Materialien gezeichnet.
+ * Ein Bild zeigt mehrere Ansichten nebeneinander. Die Kamera steht erhöht und weit weg, der Boden verdeckt, was im Spiel in der Erde steckt. */
+typedef struct { int id[3]; float yaw; } Foto;                      // bis zu drei Teile (-1 = keins) in einer Drehung
+static void foto(const char *dir, const char *name, int w, int h, const Foto *q, int n, int rob, gboolean floor_, float up) {
+    float lo[12][3], hi[12][3], wid = 0, R = 0, top = 0, bot = floor_ ? 0 : 9, sumw = 0; int tris = 0;
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < 3; k++) { lo[i][k] = 99; hi[i][k] = -99; }
+        if (rob >= 0) { lo[i][0] = lo[i][1] = -.28f; hi[i][0] = hi[i][1] = .28f; lo[i][2] = 0; hi[i][2] = .9f; }
+        else for (int j = 0; j < 3; j++) if (q[i].id[j] >= 0) {
+            const Mesh *m = &mesh[q[i].id[j]]; const float c = cosf(q[i].yaw), v = sinf(q[i].yaw); if (!i) tris += m->ni / 3;
+            for (int k = 0; k < m->nv; k++) { const float *a = m->v[k].p, b[3] = {a[0] * c - a[1] * v, a[0] * v + a[1] * c, a[2]}; for (int l = 0; l < 3; l++) { lo[i][l] = fminf(lo[i][l], b[l]); hi[i][l] = fmaxf(hi[i][l], b[l]); } }
+        }
+        wid = fmaxf(wid, hi[i][1] - lo[i][1]); R = fmaxf(R, hi[i][0] - lo[i][0]); top = fmaxf(top, hi[i][2]); bot = floor_ ? 0 : fminf(bot, lo[i][2]);
+        sumw += hi[i][1] - lo[i][1];
+    }
+    const float gap = n > 1 ? .12f * wid : 0, full = sumw + gap * (n - 1), D = 9 * fmaxf(full, top - bot);
+    resize(w, h); cairo_surface_flush(surf); studio = TRUE; flashl = 0; cfx = 1; cfy = 0; crx = 0; cry = 1; cx0 = -D; cy0 = 0; cz0 = (top + bot) / 2 + D * up;
+    SC = D * fminf(W * .88f / full, H * .84f / (top - bot + up * R)); HOR = H * .5f - D * up / D * SC;
+    float y0 = -full / 2, cy[12], cr[12]; for (int i = 0; i < n; i++) { const float d = hi[i][1] - lo[i][1]; cy[i] = y0 + d / 2; cr[i] = .62f * fmaxf(d, hi[i][0] - lo[i][0]); y0 += d + gap; }
+    #pragma omp parallel for schedule(static) num_threads(nth)
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const float u = (float)x / W - .5f, v = (float)y / H, z = ((x * 73856093u ^ y * 19349663u) * 2654435761u >> 24) / 256.f; float k = 158 - 60 * v - 70 * u * u, t = 1e9f;
+        if (floor_ && y > HOR + 1) {
+            t = cz0 * SC / (y - HOR); const float X = t - D, Y = (x - W * .5f) / SC * t; float sh = 1;
+            for (int i = 0; i < n; i++) { const float e = (X * X + (Y - cy[i]) * (Y - cy[i])) / (cr[i] * cr[i]); sh *= 1 - .5f * expf(-e * 2.2f); }
+            k *= sh;
+        }
+        fb[y * stride + x] = pack(k * .86f + z, k * .97f + z, k * 1.12f + z); zb[y * W + x] = t;
+    }
+    static const float eye[3] = {.2f, .85f, 1};
+    for (int i = 0; i < n; i++) {
+        if (rob >= 0) { draw_bot(&(Bot){.gun = W_RIFLE, .y = cy[i], .yaw = q[i].yaw, .eye = eye, .body = ROB[rob].col, .rob = rob}); continue; }
+        const float c = cosf(q[i].yaw), v = sinf(q[i].yaw), ox = -(lo[i][0] + hi[i][0]) / 2, oy = cy[i] - (lo[i][1] + hi[i][1]) / 2; Frame f = world_frame(ox, oy, 0, q[i].yaw);
+        for (int j = 0; j < 3; j++) if (q[i].id[j] >= 0) {
+            const int id = q[i].id[j], call = nrc; const V3 L = norm(v3(-.62f, -.5f, .68f)); Xf m = xf_at(v3(0, 0, 0), 1); const float *col = id >= NBASE && id < NNAT ? ROB[(id - NBASE) / 9].col : WHITE3;
+            card_sun = v3(L.x * c + L.y * v, -L.x * v + L.y * c, L.z); card_tint = 1; draw_mesh(id, &m, &f, col, eye); if (nrc == call) continue;
+            RCall *k = &rc_[call]; k->sun = card_sun; k->tint = k->fogk = 1; k->fogc[0] = k->fogc[1] = k->fogc[2] = 0; k->ox = 5; k->moss = id >= N_ROCK_A && id <= N_ROCK_C; k->house = id >= N_CABIN && id <= N_HUT;
+        }
+    }
+    flush_meshes(); studio = FALSE; present(); cairo_surface_mark_dirty(surf);
+    char *f = g_strdup_printf("%s/modell_%s.png", dir, name); cairo_surface_write_to_png(surf, f); g_free(f);
+    if (rob >= 0) for (int i = 0; i < 9; i++) tris += mesh[LIMB(rob, i)].ni / 3 * (i < 3 ? 1 : 2);      // Glieder gibt es links und rechts
+    float a[3] = {99, 99, 99}, b[3] = {-99, -99, -99}; if (rob < 0) for (int j = 0; j < 3; j++) if (q[0].id[j] >= 0) for (int k = 0; k < mesh[q[0].id[j]].nv; k++) for (int l = 0; l < 3; l++) { const float e = mesh[q[0].id[j]].v[k].p[l]; a[l] = fminf(a[l], e); b[l] = fmaxf(b[l], e); }
+    if (rob >= 0) printf("figur\t%s\t%d\t%s\t%s\n", name, tris, ROB[rob].name, ROB[rob].text); else printf("modell\t%s\t%d\t%.2f\t%.2f\t%.2f\n", name, tris, b[0] - a[0], b[1] - a[1], b[2] - (floor_ ? fmaxf(0, a[2]) : a[2]));
+}
+static int modellbilder(const char *dir) {
+    gpu = FALSE; cfg_aa = 2; cfg_res = NRES - 1; cfg_bri = 100; now_t = 0; set_map(MAP_HILLS); Env hell = *env; hell.fd = 0; env = &hell;
+    for (int r = 0; r < NROB; r++) foto(dir, ROB[r].file, 1200, 640, (Foto[]){{{-1, -1, -1}, PI + .35f}, {{-1, -1, -1}, PI / 2}, {{-1, -1, -1}, .35f}}, 3, r, TRUE, .1f);
+    Foto g[9]; for (int i = 0; i < 9; i++) g[i] = (Foto){{LIMB(RO_JOHNNY, i), -1, -1}, PI + .5f};
+    foto(dir, "glieder", 1280, 400, g, 9, -1, FALSE, .1f);
+    for (int w = 0; w < NW; w++) foto(dir, MESHN[GUN[w].body], 1280, 400, (Foto[]){{{GUN[w].body, GUN[w].mag, GUN[w].move}, PI / 2}, {{GUN[w].body, GUN[w].mag, GUN[w].move}, PI - .6f}}, 2, -1, FALSE, .25f);
+    for (int i = M_NADE; i <= M_HAND_L; i++) foto(dir, MESHN[i], 640, 400, (Foto[]){{{i, -1, -1}, PI + .6f}}, 1, -1, FALSE, .3f);
+    for (int i = NNAT; i < NMESH; i++) foto(dir, NATN[i - NNAT], 640, 480, (Foto[]){{{i, -1, -1}, i >= N_CABIN && i <= N_HUT ? PI + .6f : .6f}}, 1, -1, TRUE, i >= N_CABIN && i <= N_HUT ? .35f : .25f);
+    env = &ENVS[cur_map]; return 0;
+}
 static int selftest(const char *dir, const char *part) {            // part: basis, ki0–ki2, netz, tempo oder NULL = alles
     int bad = 0;
     #define PART(n) (!part || !strcmp(part, n))
@@ -4542,6 +4597,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
         }
     }
     if (part && !strcmp(part, "bilder")) return bilder(dir);
+    if (part && !strcmp(part, "modellbilder")) return modellbilder(dir);
     if (part && !strcmp(part, "ton")) bad += soundtest();
     if (PART("netz")) bad += nettest(dir, 0);
     if (part && !strcmp(part, "netzbombe")) bad += nettest(dir, 1);

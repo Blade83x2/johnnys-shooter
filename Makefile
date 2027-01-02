@@ -20,6 +20,10 @@ clean:
 bilder: johnnys-shooter
 	@d=$$(mktemp -d) && ./johnnys-shooter --selftest $$d bilder && python3 -c "import sys; from PIL import Image; [Image.open(sys.argv[1] + '/test_' + n + '.png').convert('RGB').save('docs/' + n + '.jpg', quality=90) for n in 'auswahl kampf wueste berge insel teams einstellungen'.split()]" $$d; r=$$?; rm -rf "$$d"; exit $$r
 
+# Bilder und Tabellen in models/README.md neu erzeugen (braucht python3-pil)
+modellbilder: johnnys-shooter
+	@d=$$(mktemp -d) && ./johnnys-shooter --selftest $$d modellbilder > $$d/liste.tsv && python3 models/build_docs.py $$d; r=$$?; rm -rf "$$d"; exit $$r
+
 # Modelle neu aus Blender erzeugen (nach Änderungen an build_models.py)
 models:
 	blender --background --python-exit-code 1 --python models/build_models.py
@@ -31,4 +35,4 @@ labels:
 	python3 models/build_labels.py
 	python3 models/build_leaves.py
 
-.PHONY: bilder models labels run test clean
+.PHONY: bilder modellbilder models labels run test clean
