@@ -50,7 +50,7 @@ Dieselben Zeichenaufrufe gehen an OpenGL 3.3 oder den CPU-Renderer. Optische Än
 
 ## Menü und Tasten
 
-`page` ist die Seite (0 Hauptmenü, 1 Einstellungen, 2 LAN, 3 Spiel einrichten), `tab` der Reiter. Was anklickbar ist, trägt sich beim Zeichnen in `hits[]` ein. Eine neue Einstellung braucht eine Kennung im `enum` sowie Einträge in `change()` oder `slider()`, `row_value()`, `cfg_save()`, `cfg_load()` und `cfg_reset()`.
+`page` ist die Seite (0 Hauptmenü, 1 Einstellungen, 2 LAN, 3 Spiel einrichten, 4 Informationen), `tab` der Reiter. Was anklickbar ist, trägt sich beim Zeichnen in `hits[]` ein. Eine neue Einstellung braucht eine Kennung im `enum` sowie Einträge in `change()` oder `slider()`, `row_value()`, `cfg_save()`, `cfg_load()` und `cfg_reset()`.
 
 `keymap[]` ordnet den Aktionen Tasten zu. `base_key()` liefert den Tastenwert ohne Umschalt, sonst bliebe beim Rennen eine Taste hängen.
 

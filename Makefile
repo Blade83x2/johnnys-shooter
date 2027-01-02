@@ -2,8 +2,10 @@ CC      ?= gcc
 CFLAGS  ?= -O3 -march=x86-64-v3 -ffast-math -Wall -Wextra
 PKGS     = gtk+-3.0 libpulse-simple libpulse epoxy
 
+# Jeder erfolgreiche Bau erhöht die letzte Zahl in version.txt. Die vorderen beiden änderst du dort von Hand.
 johnnys-shooter: main.c gpu.c shaders.glsl models/models.bin models/labels.png models/nature.bin models/leaves.png
-	$(CC) $(CFLAGS) -fopenmp main.c -o $@ $$(pkg-config --cflags --libs $(PKGS)) -lm
+	@v=$$(awk -F. 'NR == 1 { print $$1 "." $$2 "." $$3 + 1 }' version.txt) && echo "Version $$v" && set -x && \
+	$(CC) $(CFLAGS) -DVERSION="\"$$v\"" -fopenmp main.c -o $@ $$(pkg-config --cflags --libs $(PKGS)) -lm && echo "$$v" > version.txt
 
 run: johnnys-shooter
 	./johnnys-shooter

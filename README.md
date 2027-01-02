@@ -33,6 +33,7 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen bis zu
 - **Acht Plätze je Karte:** In einer Tabelle legst du für jeden Platz fest, ob dort die KI oder ein Netzwerkspieler spielt oder ob er geschlossen bleibt, dazu Figur und Team.
 - **Teams:** Rot, Blau oder kein Team, auch gemischt und ohne LAN.
 - **Ton** in Stereo, Mono, Kopfhörer 3D, Surround 5.1 und 7.1 oder als Dolby Digital.
+- **Informationen** im Hauptmenü: Programmversion und Hersteller.
 - **Einstellungen** in fünf Reitern: Audio, Grafik, Tasten-Steuerung, Maus und Netzwerk.
 
 ## Installieren und starten
@@ -136,6 +137,7 @@ Aufbau, Netzwerkprotokoll, Ton und Tests beschreibt [docs/ENTWICKLUNG.md](docs/E
 
 | Datei | Inhalt |
 |---|---|
+| `version.txt` | Programmversion, jeder Bau mit `make` erhöht die letzte Zahl |
 | `main.c` | das Spiel: KI, Netzwerk, Ton, Menüs, CPU-Renderer, Tests |
 | `gpu.c`, `shaders.glsl` | GPU-Renderer mit OpenGL und seine Shader |
 | `models/build_models.py` | baut alle 3D-Modelle in Blender |

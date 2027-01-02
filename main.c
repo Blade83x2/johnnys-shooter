@@ -3301,8 +3301,11 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
 }
 /* ---------------------------------------------------- Menü & Einstellungen */
 #define NTAB 5                                                      // Reiter: Audio, Grafik, Tasten-Steuerung, Maus, Netzwerk
+#ifndef VERSION
+#define VERSION "ohne make gebaut"                                  // die Nummer vergibt das Makefile, siehe version.txt
+#endif
 enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, M_START, M_ROBOT, R_ROB, R_AA, R_MAP, R_GPU, M_HOSTP, M_HEND,
-    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL, R_SMODE, M_STEST, R_PORT };
+    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL, R_SMODE, M_STEST, R_PORT, M_INFO };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
 static Hit hits[48]; static int nhits, sel = M_PLAY, drag, edit;
 static int tab, grab;                                               // tab: Reiter der Einstellungen, grab: Aktion + 1, die auf ihre neue Taste wartet
@@ -3486,7 +3489,7 @@ static void row_value(int id, char *b, int n) {
     case R_FPS: g_strlcpy(b, cfg_fps ? "An" : "Aus", n); break;
     }
 }
-static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || id == M_STEST || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
+static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || id == M_STEST || id == M_INFO || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
 static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : id == R_PORT ? port_txt : NULL; }
 static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, float w, float h, float u) {
     gboolean s = sel == id, btn = is_btn(id);
@@ -3637,6 +3640,14 @@ static void draw_menu(cairo_t *c, int w, int h) {
     cairo_save(c); cairo_translate(c, 0, (h - 720 * u) / 2);
     if (page == 1) draw_settings(c, cx, u);
     else if (page == 3) draw_setup(c, cx, u);
+    else if (page == 4) {
+        cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 150 * u, 640 * u, 380 * u); cairo_fill(c);
+        text(c, cx, 212 * u, 38 * u, .5, "INFORMATIONEN", .4, .95, 1, 1);
+        text(c, cx, 268 * u, 26 * u, .5, "Johnnys Shooter", 1, 1, 1, 1); text(c, cx, 304 * u, 19 * u, .5, "Version " VERSION, 1, .85, .4, 1);
+        text(c, cx, 360 * u, 15 * u, .5, "Hergestellt von", .6, .68, .75, 1); text(c, cx, 390 * u, 24 * u, .5, "Johannes Krämer", 1, 1, 1, 1);
+        text(c, cx, 430 * u, 14 * u, .5, "© 2026 Johannes Krämer  ·  MIT-Lizenz", .6, .68, .75, 1);
+        menu_row(c, M_BACK, "Zurück", cx, 464 * u, 580 * u, 42 * u, u);
+    }
     else if (page == 2) {
         net_search();
         cairo_set_source_rgba(c, 0, .02, .05, .86); cairo_rectangle(c, cx - 320 * u, 30 * u, 640 * u, 660 * u); cairo_fill(c);
@@ -3680,11 +3691,12 @@ static void draw_menu(cairo_t *c, int w, int h) {
         else text(c, cx, 195 * u, 19 * u, .5, lan() ? "Das LAN-Spiel läuft weiter!" : "Gegen die KI oder mit Freunden im Netzwerk", .75, .85, .95, 1);
         y = 228 * u;
         menu_row(c, M_PLAY, over ? "Neue Runde" : started ? "Weiterspielen" : "Spielen", cx, y, 420 * u, 46 * u, u);
-        gboolean rb = started && !over && !client; float st = (rb ? 47 : 54) * u, rh = (rb ? 41 : 46) * u; y += rb ? 51 * u : st;
+        gboolean rb = started && !over && !client; float st = (rb ? 45 : 54) * u, rh = (rb ? 40 : 46) * u; y += rb ? 50 * u : st;
         if (rb) { menu_row(c, M_ROBOT, "Spieler und Karte", cx, y, 420 * u, rh, u); y += st; }
         menu_row(c, M_LAN, "LAN-Spiel", cx, y, 420 * u, rh, u);
         menu_row(c, M_SET, "Einstellungen", cx, y + st, 420 * u, rh, u);
-        menu_row(c, M_QUIT, "Beenden", cx, y + 2 * st, 420 * u, rh, u);
+        menu_row(c, M_INFO, "Informationen", cx, y + 2 * st, 420 * u, rh, u);
+        menu_row(c, M_QUIT, "Beenden", cx, y + 3 * st, 420 * u, rh, u);
         char k1[64], k2[64], k3[64], k4[64]; g_snprintf(k1, sizeof k1, "%s %s %s %s", key_label(keymap[A_FWD]), key_label(keymap[A_LEFT]), key_label(keymap[A_BACK]), key_label(keymap[A_RIGHT]));
         g_snprintf(k2, sizeof k2, "Linksklick / %s", key_label(keymap[A_SHOOT])); g_snprintf(k3, sizeof k3, "1–5 / Mausrad / %s", key_label(keymap[A_LAST])); g_snprintf(k4, sizeof k4, "%s halten", key_label(keymap[A_USE]));
         char k5[64], ks[4][24]; g_snprintf(k5, sizeof k5, "%s · %s", key_label(keymap[A_FULL]), key_label(keymap[A_MUTE])); for (int i = 0; i < 4; i++) g_strlcpy(ks[i], key_label(keymap[(int[]){A_RELOAD, A_NADE, A_RUN, A_JUMP}[i]]), sizeof ks[i]);
@@ -3957,6 +3969,7 @@ static void menu_action(int id) {
         if (join) { started = hosting = TRUE; pl[0].frags = 0; spawn_player(0); }      // Mitspieler sind schon da: einsteigen
         else if (neu) { started = TRUE; new_game(); }
         set_capture(TRUE); break; }
+    case M_INFO: page = 4; sel = M_BACK; break;
     case M_LAN: page = 2; sel = client ? M_CONN : R_IP; break;
     case M_HOSTP: page = 3; sel = R_TYP + 1; break;
     case M_HEND:
@@ -3966,7 +3979,7 @@ static void menu_action(int id) {
     case M_SRV: case M_SRV + 1: case M_SRV + 2: case M_SRV + 3: if (found[id - M_SRV].seen) net_connect(found[id - M_SRV].ip, found[id - M_SRV].port); break;
     case M_SET: page = 1; sel = M_TAB + tab; key_msg[0] = 0; port_bad = FALSE; break;
     case M_BACK: grab = 0;
-        sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
+        sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : page == 4 ? M_INFO : M_SET; page = 0; cfg_save(); break;
     case M_STEST: stest = 0; stest_t = 0; break;
     case M_RESET: cfg_reset(); cfg_save(); break;
     case M_QUIT: if (win) gtk_widget_destroy(win); break;
@@ -4431,7 +4444,8 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     port_base = 1; cfg_load(); CHECK(port_base == 50000 && !strcmp(port_txt, "50000"), "Port gespeichert und geladen");
     TIPP("80"); press(GDK_KEY_Return, TRUE); CHECK(port_bad && port_base == 50000 && !strcmp(port_txt, "50000"), "Port 80 wird abgelehnt"); shot(dir, "netzwerk2", 1280, 720); TIPP("65536"); press(GDK_KEY_Escape, TRUE); CHECK(port_bad && port_base == 50000 && page == 1, "Port 65536 wird abgelehnt");
     TIPP("51000"); CLICK(M_TAB, .5f); CHECK(port_base == 51000 && !port_bad && tab == 0, "Klick daneben übernimmt den Port"); CLICK(M_TAB + 4, .5f); render(); shot(dir, "netzwerk2", 1280, 720); CLICK(M_RESET, .5f); CHECK(port_base == PORT_BASE && !strcmp(port_txt, "45454"), "Standardport"); cfg_save(); tab = 0; shot(dir, "einstellungen", 1280, 720);
-    press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück");
+    press(GDK_KEY_Escape, TRUE); CHECK(page == 0, "Esc führt zurück"); render(); shot(dir, "menue", 1280, 720);
+    { int v[3]; CLICK(M_INFO, .5f); CHECK(page == 4 && sscanf(VERSION, "%d.%d.%d", v, v + 1, v + 2) == 3, "Informationen zeigen Version %s", VERSION); shot(dir, "informationen", 1280, 720); CLICK(M_BACK, .5f); CHECK(page == 0 && sel == M_INFO, "Zurück aus den Informationen"); }
     g_free(cfg_path); cfg_path = NULL;
     render(); shot(dir, "menue", 1280, 720); CLICK(M_PLAY, .5f); CHECK(page == 3 && !started, "Spielen öffnet die Spielertabelle");
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir); render(); shot(dir, "auswahl", 1280, 720);
