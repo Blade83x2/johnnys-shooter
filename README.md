@@ -8,6 +8,7 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen bis zu
 |---|---|
 | ![Kampf in der Halle](docs/kampf.jpg) | ![Wüste](docs/wueste.jpg) |
 | ![Berge](docs/berge.jpg) | ![Insel](docs/insel.jpg) |
+| ![Team Rot gegen Team Blau](docs/teams.jpg) | ![Einstellungen mit vier Reitern](docs/einstellungen.jpg) |
 
 ## Was drin ist
 
@@ -31,7 +32,8 @@ Ein Ego-Shooter für Linux, geschrieben in C mit GTK 3. Du kämpfst gegen bis zu
 - **Granaten und Bomben** mit zwei Bombenplätzen, A und B.
 - **Acht Plätze je Karte:** In einer Tabelle legst du für jeden Platz fest, ob dort die KI oder ein Netzwerkspieler spielt oder ob er geschlossen bleibt, dazu Figur und Team.
 - **Teams:** Rot, Blau oder kein Team, auch gemischt und ohne LAN.
-- **Einstellungen** in vier Reitern: Audio (Gesamtlautstärke, Laufen, Schüsse, übrige Geräusche), Grafik (GPU oder CPU, Auflösung, Kantenglättung, Texturen, Sichtfeld, Helligkeit), Tasten-Steuerung und Maus (Geschwindigkeit).
+- **Ton** in Stereo, Mono, Kopfhörer 3D, Surround 5.1 und 7.1 oder als Dolby Digital.
+- **Einstellungen** in vier Reitern: Audio, Grafik, Tasten-Steuerung und Maus.
 
 ## Installieren und starten
 
@@ -104,11 +106,30 @@ sudo ufw allow 45454:45457/udp
 
 Das Spiel ist für das Heimnetz gedacht. Die Verbindung ist nicht verschlüsselt und hat kein Passwort, gib die Ports also nicht ins Internet frei.
 
+## Einstellungen
+
+| Reiter | Was du einstellst |
+|---|---|
+| Audio | Ton an/aus, Tonmodus, Gesamtlautstärke, dazu Laufgeräusche, Schussgeräusche und übrige Geräusche einzeln von 0 bis 200 %, Hörprobe |
+| Grafik | Berechnung (Grafikkarte oder Prozessor), Auflösung, Kantenglättung, Texturen, Sichtfeld, Helligkeit, Vollbild, Bildrate anzeigen |
+| Tasten-Steuerung | 13 Aktionen frei belegen: Aktion anklicken, neue Taste drücken. Esc bricht ab. Ist die Taste schon vergeben, tauschen beide Aktionen. |
+| Maus | Mausgeschwindigkeit von 10 bis 300 %, gilt auch im Zielfernrohr |
+
+„Standardwerte“ setzt nur den offenen Reiter zurück. Gespeichert wird alles in `~/.config/johnnys-shooter/einstellungen.ini`.
+
+## Ton und Surround
+
+Unter **Einstellungen → Audio → Tonmodus** wählst du Automatisch, Stereo, Mono, Kopfhörer 3D, Surround 5.1, Surround 7.1 oder Dolby Digital 5.1. „Automatisch“ richtet sich nach den Kanälen deines Standardausgangs. Die Hörprobe lässt ein Geräusch einmal um dich herum wandern. Hast du den Ausgang gewechselt, während das Spiel läuft, wähle den Tonmodus einmal neu.
+
+Für Dolby Digital kodiert das System, nicht das Spiel: Die Soundkarte braucht einen Digitalausgang mit dem Profil „Digital Surround 5.1 (IEC958/AC3)“. Unter Ubuntu kommt es mit `libasound2-plugins`, auswählen kannst du es in `pavucontrol` unter „Konfiguration“. Fehlt das Profil, läuft normales Surround 5.1. Dolby und Dolby Digital sind Marken von Dolby Laboratories, das Spiel ist kein Produkt von Dolby.
+
 ## Wenn es ruckelt
 
-Unter **Einstellungen → Grafik → Berechnung** sollte „Grafikkarte (GPU)“ stehen. Steht dort „CPU (GPU geht nicht)“, fehlt ein Treiber für OpenGL 3.3, der Grund steht unter den Einstellungen. Rechnet der Prozessor, stell zuerst die Kantenglättung auf „Schnell“ oder „Aus“ und verringere dann die Auflösung. Die Außenkarten brauchen mehr Leistung als die Halle. „Bildrate anzeigen“ blendet die Bilder pro Sekunde ein. Gespeichert wird alles in `~/.config/johnnys-shooter/einstellungen.ini`.
+Unter **Einstellungen → Grafik → Berechnung** sollte „Grafikkarte (GPU)“ stehen. Steht dort „CPU (GPU geht nicht)“, fehlt ein Treiber für OpenGL 3.3, der Grund steht unter den Einstellungen. Rechnet der Prozessor, stell zuerst die Kantenglättung auf „Schnell“ oder „Aus“ und verringere dann die Auflösung. Die Außenkarten brauchen mehr Leistung als die Halle. „Bildrate anzeigen“ blendet die Bilder pro Sekunde ein.
 
 ## Selbst weiterbauen
+
+Aufbau, Netzwerkprotokoll, Ton und Tests beschreibt [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md).
 
 | Datei | Inhalt |
 |---|---|

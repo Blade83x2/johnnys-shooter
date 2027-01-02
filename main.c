@@ -4,6 +4,7 @@
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
 #include <pulse/simple.h>
+#include <pulse/pulseaudio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,7 +224,7 @@ static inline int solid(int x, int y) { return x < 0 || y < 0 || x >= MW || y >=
 enum { S_SHOT, S_ESHOT, S_HIT, S_HURT, S_STEP, S_RELOAD, S_PICK, S_BOOM, S_CLICK, S_ALERT, S_PISTOL, S_SMG, S_SHOTGUN, S_SNIPER, S_BEEP, S_BOUNCE, S_BIGBOOM, S_N };
 #define RATE 44100
 static float *snd[S_N]; static int sndlen[S_N];
-typedef struct { int id, pos; float l, r; } Voice;
+typedef struct { int id, pos; float l, r, az, vol; gboolean at; float s1, s2; } Voice;      // at: hat eine Richtung (az: 0 = vorn, positiv = rechts), sonst nur links/rechts
 static Voice voices[24];
 static GMutex amx;
 static gboolean muted, audio_on;
@@ -277,44 +278,125 @@ static void synth(void) {
         }
     }
 }
-static gpointer audio_thread(gpointer d) {
-    pa_simple *pa = d; enum { N = 512 };
-    float buf[N * 2];
-    for (;;) {
-        memset(buf, 0, sizeof buf);
-        g_mutex_lock(&amx);
-        for (int v = 0; v < 24; v++) {
-            Voice *q = &voices[v];
-            if (q->id < 0) continue;
-            const float vol = cfg_snd[snd_group(q->id)] * .01f;
+/* Tonmodi. Surround mischt jedes Geräusch auf die Lautsprecher in seiner Richtung. Für Dolby Digital bekommt ein Ausgang
+ * sechs Kanäle, der sie selbst als AC-3 kodiert (ALSA a52, in PulseAudio und PipeWire das Profil „iec958-ac3-surround-51“). */
+enum { SM_AUTO, SM_STEREO, SM_MONO, SM_PHONES, SM_51, SM_71, SM_DOLBY, NSM };
+static const char *SMN[NSM] = {"Automatisch", "Stereo", "Mono", "Kopfhörer 3D", "Surround 5.1", "Surround 7.1", "Dolby Digital 5.1"};
+static int cfg_smode; static char snd_info[2][128];                 // snd_info: was gerade läuft, unter dem Schutz von amx
+enum { C_FL, C_FR, C_RL, C_RR, C_FC, C_LFE, C_SL, C_SR };
+static void pan_speakers(float az, int ch, float *g) {              // gleiche Leistung auf die zwei benachbarten Lautsprecher verteilen
+    static const float A5[] = {-110, -30, 0, 30, 110, 250}, A7[] = {-145, -95, -30, 0, 30, 95, 145, 215};
+    static const int C5[] = {C_RL, C_FL, C_FC, C_FR, C_RR, C_RL}, C7[] = {C_RL, C_SL, C_FL, C_FC, C_FR, C_SR, C_RR, C_RL};
+    const float *A = ch == 8 ? A7 : A5; const int *C = ch == 8 ? C7 : C5, n = ch == 8 ? 7 : 5; float a = az * 180 / PI;
+    while (a < A[0]) a += 360;
+    while (a >= A[0] + 360) a -= 360;
+    int i = 0; while (i < n - 1 && a >= A[i + 1]) i++;
+    float t = (a - A[i]) / (A[i + 1] - A[i]); g[C[i]] += cosf(t * PI / 2); g[C[i + 1]] += sinf(t * PI / 2);
+}
+static float snd_at(int id, float p) { int i = floorf(p); float f = p - i, a = i >= 0 && i < sndlen[id] ? snd[id][i] : 0, b = i + 1 >= 0 && i + 1 < sndlen[id] ? snd[id][i + 1] : 0; return a + (b - a) * f; }
+static void mix(float *buf, int N, int mode, int ch) {              // mode: SM_STEREO, SM_MONO, SM_PHONES, SM_51 oder SM_71
+    static float lp1, lp2;                                          // Tiefpass des Tieftöners, rund 120 Hz
+    memset(buf, 0, N * ch * sizeof *buf);
+    for (int v = 0; v < 24; v++) {
+        Voice *q = &voices[v]; if (q->id < 0) continue;
+        const float vol = cfg_snd[snd_group(q->id)] * .01f; float g[8] = {0};
+        if (mode == SM_PHONES && q->at) {                           // Laufzeit zwischen den Ohren, abgeschattetes Ohr und Geräusche von hinten dumpfer
+            const float s = sinf(q->az), back = fmaxf(0, -cosf(q->az)), dl = s > 0 ? s * 29 : 0, dr = s < 0 ? -s * 29 : 0;
+            const float gl = q->vol * (.8f - .32f * s), gr = q->vol * (.8f + .32f * s), kl = 1 - .72f * fmaxf(0, s) - .25f * back * (1 - fmaxf(0, s)), kr = 1 - .72f * fmaxf(0, -s) - .25f * back * (1 - fmaxf(0, -s));
             for (int i = 0; i < N; i++) {
-                if (q->pos >= sndlen[q->id]) { q->id = -1; break; }
-                float s = snd[q->id][q->pos++] * vol;
-                buf[i * 2] += s * q->l; buf[i * 2 + 1] += s * q->r;
+                if (q->pos >= sndlen[q->id] + 30) { q->id = -1; break; }
+                q->s1 += (snd_at(q->id, q->pos - dl) - q->s1) * kl; q->s2 += (snd_at(q->id, q->pos - dr) - q->s2) * kr; q->pos++;
+                buf[i * 2] += q->s1 * gl * vol; buf[i * 2 + 1] += q->s2 * gr * vol;
             }
+            continue;
         }
-        float m = muted ? 0 : cfg_vol * .009f;
-        g_mutex_unlock(&amx);
-        for (int i = 0; i < N * 2; i++) buf[i] = tanhf(buf[i]) * m;
-        if (pa_simple_write(pa, buf, sizeof buf, NULL) < 0) return NULL;
+        if (ch > 2) {
+            if (q->at) { pan_speakers(q->az, ch, g); for (int k = 0; k < 8; k++) g[k] *= q->vol * 1.13f; } else { g[C_FL] = q->l; g[C_FR] = q->r; }
+            g[C_LFE] = (q->id == S_BOOM || q->id == S_BIGBOOM ? .8f : snd_group(q->id) == V_SHOT ? .3f : 0) * (q->at ? q->vol : (q->l + q->r) / 2);
+        } else if (mode == SM_MONO) g[0] = g[1] = (q->l + q->r) / 2;
+        else { g[0] = q->l; g[1] = q->r; }
+        for (int i = 0; i < N; i++) {
+            if (q->pos >= sndlen[q->id]) { q->id = -1; break; }
+            const float s = snd[q->id][q->pos++] * vol; for (int k = 0; k < ch; k++) buf[i * ch + k] += s * g[k];
+        }
     }
+    if (ch > 2) for (int i = 0; i < N; i++) { float *o = &buf[i * ch + C_LFE]; lp1 += (*o - lp1) * .017f; lp2 += (lp1 - lp2) * .017f; *o = lp2 * .7f; }      // Verstärker heben diesen Kanal selbst um 10 dB an
+}
+/* Ausgänge erfragen: Kanäle des Standardausgangs und ein Ausgang, der Dolby Digital kodiert */
+typedef struct { char def[256], ac3[256]; int ch, left; gboolean def_ac3; } Sinks;
+static void on_sink(pa_context *c, const pa_sink_info *i, int eol, void *d) {
+    Sinks *q = d; (void)c; if (eol) { q->left = 0; return; }
+    const char *pr = pa_proplist_gets(i->proplist, "device.profile.name"); gboolean ac3 = strstr(i->name, "ac3-surround") || (pr && strstr(pr, "ac3-surround")), def = !strcmp(i->name, q->def);
+    if (def) { q->ch = i->sample_spec.channels; q->def_ac3 = ac3; }
+    if (ac3 && (!q->ac3[0] || def)) g_strlcpy(q->ac3, i->name, sizeof q->ac3);
+}
+static void on_server(pa_context *c, const pa_server_info *i, void *d) {
+    Sinks *q = d; if (i && i->default_sink_name) g_strlcpy(q->def, i->default_sink_name, sizeof q->def);
+    pa_operation *o = pa_context_get_sink_info_list(c, on_sink, q); if (o) pa_operation_unref(o); else q->left = 0;
+}
+static Sinks find_sinks(void) {
+    Sinks q = {.ch = 2, .left = 1}; pa_mainloop *m = pa_mainloop_new(); if (!m) return q;
+    pa_context *c = pa_context_new(pa_mainloop_get_api(m), "Johnnys Shooter"); gboolean asked = FALSE; gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+    if (c && pa_context_connect(c, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL) >= 0) while (q.left && g_get_monotonic_time() < end) {
+        if (pa_mainloop_prepare(m, 100000) < 0 || pa_mainloop_poll(m) < 0 || pa_mainloop_dispatch(m) < 0) break;
+        pa_context_state_t st = pa_context_get_state(c); if (!PA_CONTEXT_IS_GOOD(st)) break;
+        if (st == PA_CONTEXT_READY && !asked) { asked = TRUE; pa_operation *o = pa_context_get_server_info(c, on_server, &q); if (o) pa_operation_unref(o); }
+    }
+    if (c) { pa_context_disconnect(c); pa_context_unref(c); }
+    pa_mainloop_free(m); return q;
+}
+static pa_simple *audio_open(int want, int *mode, int *ch) {        // liefert den wirklich gemischten Modus und die Kanalzahl
+    const Sinks q = find_sinks(); const char *dev = NULL, *a = "", *b = "";
+    *mode = want == SM_AUTO ? q.ch >= 8 ? SM_71 : q.ch >= 6 ? SM_51 : q.ch == 1 ? SM_MONO : SM_STEREO : want == SM_DOLBY ? SM_51 : want;
+    if (want == SM_DOLBY && q.ac3[0]) dev = q.ac3;
+    *ch = *mode == SM_71 ? 8 : *mode == SM_51 ? 6 : 2;
+    const pa_sample_spec ss = {.format = PA_SAMPLE_FLOAT32NE, .rate = RATE, .channels = *ch}; const int fr = *ch * 4;
+    const pa_channel_map cm = {.channels = *ch, .map = {PA_CHANNEL_POSITION_FRONT_LEFT, PA_CHANNEL_POSITION_FRONT_RIGHT, PA_CHANNEL_POSITION_REAR_LEFT, PA_CHANNEL_POSITION_REAR_RIGHT, PA_CHANNEL_POSITION_FRONT_CENTER, PA_CHANNEL_POSITION_LFE, PA_CHANNEL_POSITION_SIDE_LEFT, PA_CHANNEL_POSITION_SIDE_RIGHT}};
+    const pa_buffer_attr ba = {.maxlength = -1, .tlength = RATE * 35 / 1000 * fr, .prebuf = -1, .minreq = -1, .fragsize = -1}; int err;
+    pa_simple *pa = pa_simple_new(NULL, "Johnnys Shooter", PA_STREAM_PLAYBACK, dev, "Spiel", &ss, &cm, &ba, &err);
+    const gboolean ac3 = dev || (q.def_ac3 && *ch > 2);
+    if (!pa) a = "Kein Ton verfügbar.";
+    else if (want == SM_DOLBY && !dev) { a = "Kein Dolby-Digital-Ausgang aktiv, es läuft normales Surround 5.1."; b = "In den Toneinstellungen „Digital Surround 5.1 (IEC958/AC3)“ wählen, dann hier neu."; }
+    else if (ac3) { a = "Surround läuft, dein Digitalausgang sendet es als Dolby Digital (AC-3)."; if (*mode == SM_71) b = "Dolby Digital hat nur 5.1, das System mischt 7.1 herunter."; }
+    else if (*mode == SM_PHONES) { a = "Richtung hörbar über Laufzeit und Klang, nur mit Kopfhörern sinnvoll."; }
+    else if (*ch > q.ch) { a = *ch == 8 ? "Surround 7.1 läuft, dein Ausgang hat aber weniger Kanäle." : "Surround 5.1 läuft, dein Ausgang hat aber weniger Kanäle."; b = "Das System mischt herunter. Mehr Kanäle stellst du in den Toneinstellungen ein."; }
+    else if (want == SM_AUTO) a = *mode == SM_71 ? "Erkannt: Ausgang mit 7.1" : *mode == SM_51 ? "Erkannt: Ausgang mit 5.1" : *mode == SM_MONO ? "Erkannt: Mono-Ausgang" : "Erkannt: Stereo-Ausgang";
+    g_mutex_lock(&amx); g_strlcpy(snd_info[0], a, sizeof snd_info[0]); g_strlcpy(snd_info[1], b, sizeof snd_info[1]); g_mutex_unlock(&amx);
+    return pa;
+}
+static gpointer audio_thread(gpointer d) {
+    enum { N = 512 }; static float buf[N * 8]; pa_simple *pa = d; int cur = -1, mode = SM_STEREO, ch = 2;
+    for (;;) {
+        g_mutex_lock(&amx); const int want = cfg_smode; g_mutex_unlock(&amx);
+        if (!pa || want != cur) {                                   // anderer Modus, oder der Tonserver war weg
+            if (pa) pa_simple_free(pa);
+            if (!(pa = audio_open(cur = want, &mode, &ch))) { g_usleep(G_USEC_PER_SEC); continue; }
+        }
+        g_mutex_lock(&amx); mix(buf, N, mode, ch); const float m = muted ? 0 : cfg_vol * .009f; g_mutex_unlock(&amx);
+        for (int i = 0; i < N * ch; i++) buf[i] = tanhf(buf[i]) * m;
+        if (pa_simple_write(pa, buf, N * ch * sizeof *buf, NULL) < 0) { pa_simple_free(pa); pa = NULL; }
+    }
+    return NULL;
 }
 static void audio_init(void) {
     for (int i = 0; i < 24; i++) voices[i].id = -1;
-    synth();
-    pa_sample_spec ss = {.format = PA_SAMPLE_FLOAT32NE, .rate = RATE, .channels = 2};
-    pa_buffer_attr ba = {.maxlength = -1, .tlength = RATE * 8 * 35 / 1000 / 8 * 8, .prebuf = -1, .minreq = -1, .fragsize = -1};
-    int err;
-    pa_simple *pa = pa_simple_new(NULL, "Johnnys Shooter", PA_STREAM_PLAYBACK, NULL, "Spiel", &ss, NULL, &ba, &err);
-    if (!pa) { g_printerr("Kein Ton verfügbar, Spiel läuft stumm.\n"); return; }
-    audio_on = TRUE;
-    g_thread_unref(g_thread_new("audio", audio_thread, pa));
+    synth(); audio_on = TRUE; g_thread_unref(g_thread_new("audio", audio_thread, NULL));
 }
-static void play(int id, float l, float r) {
+static void voice_add(Voice n) {
     if (!audio_on) return;
     g_mutex_lock(&amx);
-    for (int i = 0; i < 24; i++) if (voices[i].id < 0) { voices[i] = (Voice){id, 0, l, r}; break; }
+    for (int i = 0; i < 24; i++) if (voices[i].id < 0) { voices[i] = n; break; }
     g_mutex_unlock(&amx);
+}
+static void play(int id, float l, float r) { voice_add((Voice){.id = id, .l = l, .r = r}); }
+static void play_dir(int id, float az, float vol) { const float pan = sinf(az); voice_add((Voice){.id = id, .l = vol * (1 - .7f * pan) * .8f, .r = vol * (1 + .7f * pan) * .8f, .az = az, .vol = vol, .at = TRUE}); }
+/* Hörprobe: ein Geräusch wandert einmal im Kreis */
+static const char *TESTN[] = {"vorn", "vorn rechts", "rechts", "hinten rechts", "hinten", "hinten links", "links", "vorn links"};
+static int stest = -1; static gint64 stest_t;
+static void sound_test(void) {
+    if (stest < 0 || g_get_monotonic_time() < stest_t) return;
+    if (++stest > 8) { stest = -1; return; }
+    stest_t = g_get_monotonic_time() + 650000; play_dir(S_PISTOL, (stest - 1) * PI / 4, .8f);
 }
 
 /* -------------------------------------------------------- Spielzustand */
@@ -553,10 +635,10 @@ static gboolean move(float *x, float *y, float dx, float dy, float r) {
 }
 static void play_at(int id, float x, float y, float vol) {
     float dx = x - P.x, dy = y - P.y, d = hypotf(dx, dy);
-    float pan = d > .1f ? (-sinf(P.yaw) * dx + cosf(P.yaw) * dy) / d : 0;
+    float az = atan2f(-sinf(P.yaw) * dx + cosf(P.yaw) * dy, cosf(P.yaw) * dx + sinf(P.yaw) * dy);
     vol /= 1 + d * d * .035f;
     if (!clear_line(x, y, P.x, P.y)) vol *= .55f;
-    play(id, vol * (1 - .7f * pan) * .8f, vol * (1 + .7f * pan) * .8f);
+    if (d > .1f) play_dir(id, az, vol); else play(id, vol * .8f, vol * .8f);
 }
 static void spark(V3 p, int n, float sp, float r, float g, float b, float size, float life) {
     for (int i = 0; i < n && pn < (int)G_N_ELEMENTS(parts); i++) {
@@ -1696,7 +1778,7 @@ static void net_send(void) {
 static void step(void) {
     static gint64 last; gint64 t = g_get_monotonic_time(); float dt = last ? (t - last) / 1e6f : 0; last = t;
     dt = clampf(dt, 0, .05f);
-    net_poll();
+    sound_test(); net_poll();
     if (captured || lan() || over) update(dt);
     if (!started) { if (!lan()) now_t += dt; P.yaw = wrap(P.yaw + dt * .12f); }           // Kamerafahrt im Menü
     net_send();
@@ -3218,7 +3300,7 @@ static void text(cairo_t *c, float x, float y, float s, float al, const char *t,
 /* ---------------------------------------------------- Menü & Einstellungen */
 #define NTAB 4                                                      // Reiter: Audio, Grafik, Tasten-Steuerung, Maus
 enum { M_NONE, M_PLAY, M_DIFF, M_SET, M_QUIT, R_MUTE, R_VOL, R_RES, R_TEX, R_FOV, R_BRI, R_FULL, R_FPS, M_RESET, M_BACK, M_LAN, M_CONN, M_SRV, R_NAME = M_SRV + 4, R_IP, M_START, M_ROBOT, R_ROB, R_AA, R_MAP, R_GPU, M_HOSTP, M_HEND,
-    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL };
+    R_TYP, R_FIG = R_TYP + MAXP, R_TEAM = R_FIG + MAXP, M_TAB = R_TEAM + MAXP, M_KEY = M_TAB + NTAB, R_SND = M_KEY + 32, R_MOUSE = R_SND + NVOL, R_SMODE, M_STEST };
 typedef struct { float x, y, w, h, vx, vw; int id; } Hit;
 static Hit hits[48]; static int nhits, sel = M_PLAY, drag, edit;
 static int tab, grab;                                               // tab: Reiter der Einstellungen, grab: Aktion + 1, die auf ihre neue Taste wartet
@@ -3275,6 +3357,7 @@ static void cfg_save(void) {
     if (!cfg_path) return;
     GKeyFile *k = g_key_file_new(); GError *e = NULL;
     g_key_file_set_boolean(k, "Sound", "an", !muted); g_key_file_set_integer(k, "Sound", "lautstaerke", cfg_vol);
+    g_key_file_set_integer(k, "Sound", "modus", cfg_smode);
     for (int i = 0; i < NVOL; i++) g_key_file_set_integer(k, "Sound", SNDK[i], cfg_snd[i]);
     g_key_file_set_integer(k, "Grafik", "aufloesung", cfg_res); g_key_file_set_integer(k, "Grafik", "texturqualitaet", cfg_tex);
     g_key_file_set_integer(k, "Grafik", "sichtfeld", cfg_fov); g_key_file_set_integer(k, "Grafik", "helligkeit", cfg_bri); g_key_file_set_integer(k, "Grafik", "kantenglaettung", cfg_aa);
@@ -3308,7 +3391,7 @@ static void cfg_list(GKeyFile *k, const char *n, int *v, int mx) {    // acht Za
 static void cfg_load(void) {
     GKeyFile *k = g_key_file_new();
     if (g_key_file_load_from_file(k, cfg_path, G_KEY_FILE_NONE, NULL)) {
-        muted = !cfg_bool(k, "Sound", "an", TRUE); cfg_vol = cfg_int(k, "Sound", "lautstaerke", cfg_vol, 0, 100); for (int i = 0; i < NVOL; i++) cfg_snd[i] = cfg_int(k, "Sound", SNDK[i], cfg_snd[i], 0, 200);
+        muted = !cfg_bool(k, "Sound", "an", TRUE); cfg_vol = cfg_int(k, "Sound", "lautstaerke", cfg_vol, 0, 100); cfg_smode = cfg_int(k, "Sound", "modus", cfg_smode, 0, NSM - 1); for (int i = 0; i < NVOL; i++) cfg_snd[i] = cfg_int(k, "Sound", SNDK[i], cfg_snd[i], 0, 200);
         cfg_mouse = cfg_int(k, "Maus", "geschwindigkeit", cfg_mouse, 10, 300);
         cfg_res = cfg_int(k, "Grafik", "aufloesung", cfg_res, 0, NRES - 1); cfg_tex = cfg_int(k, "Grafik", "texturqualitaet", cfg_tex, 0, 3);
         cfg_fov = cfg_int(k, "Grafik", "sichtfeld", cfg_fov, 70, 110); cfg_bri = cfg_int(k, "Grafik", "helligkeit", cfg_bri, 50, 150); cfg_aa = cfg_int(k, "Grafik", "kantenglaettung", cfg_aa, 0, 2);
@@ -3359,6 +3442,7 @@ static void change(int id, int dir) {
     switch (id) {
     case M_DIFF: if (!client) diff = (diff + dir + 3) % 3; break;
     case R_ROB: case M_START: set_robot(cfg_rob + dir); break;      // auf „Los geht's“ blättern die Pfeile durch die eigenen Figuren
+    case R_SMODE: g_mutex_lock(&amx); cfg_smode = (cfg_smode + dir + NSM) % NSM; g_mutex_unlock(&amx); play(S_CLICK, .6f, .6f); break;
     case R_MUTE: set_mute(!muted); play(S_PICK, .7f, .7f); break;
     case R_RES: cfg_res = CLAMP(cfg_res + dir, 0, NRES - 1); break;
     case R_AA: cfg_aa = CLAMP(cfg_aa + dir, 0, 2); break;
@@ -3370,7 +3454,7 @@ static void change(int id, int dir) {
     }
 }
 static void cfg_reset(void) {                                       // nur der offene Reiter
-    if (tab == 0) { set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; for (int i = 0; i < NVOL; i++) cfg_snd[i] = 100; g_mutex_unlock(&amx); return; }
+    if (tab == 0) { set_mute(FALSE); g_mutex_lock(&amx); cfg_vol = 80; cfg_smode = SM_AUTO; for (int i = 0; i < NVOL; i++) cfg_snd[i] = 100; g_mutex_unlock(&amx); return; }
     if (tab == 2) { keys_reset(); return; }
     if (tab == 3) { cfg_mouse = 100; return; }
     cfg_res = 3; cfg_tex = 0; cfg_fov = 90; cfg_bri = 100; cfg_aa = 1; cfg_fps = FALSE; cfg_gpu = TRUE;
@@ -3382,6 +3466,7 @@ static void row_value(int id, char *b, int n) {
     switch (id) {
     case M_DIFF: g_strlcpy(b, DN[diff], n); break;
     case R_ROB: g_strlcpy(b, ROB[cfg_rob].name, n); break;
+    case R_SMODE: g_strlcpy(b, SMN[cfg_smode], n); break;
     case R_MUTE: g_strlcpy(b, muted ? "Aus" : "An", n); break;
     case R_VOL: g_snprintf(b, n, "%d %%", cfg_vol); break;
     case R_RES: g_snprintf(b, n, "%d × %d", RES[cfg_res][0], RES[cfg_res][1]); break;
@@ -3396,7 +3481,7 @@ static void row_value(int id, char *b, int n) {
     case R_FPS: g_strlcpy(b, cfg_fps ? "An" : "Aus", n); break;
     }
 }
-static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
+static gboolean is_btn(int id) { return id == M_PLAY || id == M_SET || id == M_QUIT || id == M_RESET || id == M_BACK || id == M_START || id == M_ROBOT || id == M_HOSTP || id == M_HEND || id == M_STEST || (id >= M_LAN && id < M_SRV + 4) || (id >= M_TAB && id < M_KEY + NACT); }
 static char *field_of(int id) { return id == R_NAME ? cfg_name : id == R_IP ? cfg_ip : NULL; }
 static void menu_row(cairo_t *c, int id, const char *label, float cx, float y, float w, float h, float u) {
     gboolean s = sel == id, btn = is_btn(id);
@@ -3504,10 +3589,16 @@ static void draw_settings(cairo_t *c, float cx, float u) {          // Rand blei
         if (a || s) { cairo_rectangle(c, x, ty + th - 4 * u, tw, 4 * u); cairo_set_source_rgba(c, .3, .95, 1, a ? 1 : .4); cairo_fill(c); }
         text(c, x + tw / 2, ty + 27 * u, 17 * u, .5, TN[i], 1, a ? 1 : .85, a ? 1 : .6, 1); hits[nhits++] = (Hit){x, ty, tw, th, x, tw, M_TAB + i};
     }
-    static const struct { int id; const char *n; } ro[] = {{R_MUTE, "Ton"}, {R_VOL, "Gesamtlautstärke"}, {R_SND + V_STEP, "Laufgeräusche"}, {R_SND + V_SHOT, "Schussgeräusche"}, {R_SND + V_REST, "Übrige Geräusche"}, {R_GPU, "Berechnung"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
+    static const struct { int id; const char *n; } ro[] = {{R_MUTE, "Ton"}, {R_SMODE, "Tonmodus"}, {R_VOL, "Gesamtlautstärke"}, {R_SND + V_STEP, "Laufgeräusche"}, {R_SND + V_SHOT, "Schussgeräusche"}, {R_SND + V_REST, "Übrige Geräusche"}, {R_GPU, "Berechnung"}, {R_RES, "Auflösung"}, {R_AA, "Kantenglättung"}, {R_TEX, "Texturen"}, {R_FOV, "Sichtfeld"},
         {R_BRI, "Helligkeit"}, {R_FULL, "Vollbild"}, {R_FPS, "Bildrate anzeigen"}};
-    if (tab < 2) for (int i = tab ? 5 : 0; i < (tab ? 13 : 5); i++) { menu_row(c, ro[i].id, ro[i].n, cx, y, 580 * u, 40 * u, u); y += 46 * u; }
-    if (!tab) text(c, cx, y + 16 * u, 12.5f * u, .5, "100 % ist normal. „Übrige“ sind Explosionen, Treffer, Nachladen und Hinweistöne.", .55, .65, .72, 1);
+    if (tab < 2) for (int i = tab ? 6 : 0; i < (tab ? 14 : 6); i++) { menu_row(c, ro[i].id, ro[i].n, cx, y, 580 * u, 40 * u, u); y += 46 * u; }
+    if (!tab) {
+        if (stest > 0) g_snprintf(b, sizeof b, "Hörprobe: %s", TESTN[stest - 1]); else g_strlcpy(b, "Hörprobe rundherum abspielen", sizeof b);
+        menu_row(c, M_STEST, b, cx, y, 580 * u, 40 * u, u); y += 46 * u;
+        char z[2][128]; g_mutex_lock(&amx); memcpy(z, snd_info, sizeof z); g_mutex_unlock(&amx);
+        for (int i = 0; i < 2; i++) text(c, cx, y + (18 + i * 20) * u, 13 * u, .5, z[i], .5, 1, .6, 1);
+        text(c, cx, y + 64 * u, 12.5f * u, .5, "„Übrige“ sind Explosionen, Treffer, Nachladen und Hinweistöne.", .55, .65, .72, 1);
+    }
     if (tab == 1) text(c, cx, y + 16 * u, 12.5f * u, .5, cfg_gpu && gpu_bad ? gpu_why : cfg_aa == 2 && !gpu ? "Maximale Kantenglättung rechnet das Bild vierfach. Ruckelt es, nimm „Schnell“." : "Höhere Auflösung wirkt nur, wenn das Fenster groß genug ist. Weniger = schneller.", .55, .65, .72, 1);
     if (tab == 3) { menu_row(c, R_MOUSE, "Mausgeschwindigkeit", cx, y, 580 * u, 40 * u, u); text(c, cx, y + 62 * u, 12.5f * u, .5, "100 % ist normal. Höher = schneller umsehen. Gilt auch im Zielfernrohr.", .55, .65, .72, 1); }
     if (tab == 2) {
@@ -3860,6 +3951,7 @@ static void menu_action(int id) {
     case M_SET: page = 1; sel = M_TAB + tab; key_msg[0] = 0; break;
     case M_BACK: grab = 0;
         sel = page == 2 ? M_LAN : page == 3 ? M_PLAY : M_SET; page = 0; cfg_save(); break;
+    case M_STEST: stest = 0; stest_t = 0; break;
     case M_RESET: cfg_reset(); cfg_save(); break;
     case M_QUIT: if (win) gtk_widget_destroy(win); break;
     }
@@ -4073,11 +4165,11 @@ ende:
     return bad;
 gruppen:                                                            // Gastgeber (Rot) mit drei Bots und genau einem Netzwerk-Platz (Blau)
     if (!(kid = fork())) {
-        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); set_slots(3, 1, FALSE); net_init(); for (int i = 0; i < 5; i++) slot[i].team = (int[]){1, 1, 2, 2, 2}[i]; slot[1].fig = slot[2].fig = RO_CHRIS; menu_action(M_START); int joined = 0; gint64 t1 = g_get_monotonic_time(), end = g_get_monotonic_time() + 60e6;
+        g_strlcpy(cfg_name, "Gastgeber", NAMELEN); set_slots(3, 1, FALSE); net_init(); for (int i = 0; i < 5; i++) slot[i].team = (int[]){1, 1, 2, 2, 2}[i]; slot[1].fig = slot[2].fig = RO_CHRIS; menu_action(M_START); int joined = 0; gint64 t1 = g_get_monotonic_time(), t0_ = t1, end = g_get_monotonic_time() + 60e6;
         while (g_get_monotonic_time() < end) {
             step(); g_usleep(8000);
             for (int i = 1; i < MAXP; i++) if (pl[i].active) { joined = 1; }
-            if (tscore[1] + tscore[2] == 0) t1 = g_get_monotonic_time();
+            if (tscore[1] + tscore[2] == 0) { if (joined && g_get_monotonic_time() - t0_ > 12e6) hurt(KI + 1, 999, 0, W_RIFLE); t1 = g_get_monotonic_time(); }      // treffen sich die Bots nicht, hilft der Gastgeber nach
             if (joined && nclients() && g_get_monotonic_time() - t1 > 5e6) { slot[4].kind = SL_OFF; new_game(); }      // Platz schließen: Gast muss gehen
             if (joined && !nclients()) { run_net(.5f); _exit(nbots == 3 && teams && humans() == 1 ? 0 : 3); }
         }
@@ -4167,6 +4259,33 @@ static int bottest(int m) {
     slot[0].team = slot[1].team = slot[2].team = slot[3].team = 1; set_capture(FALSE); menu_action(M_START); NCHECK(!captured && !slots_ok(), "Alle im selben Team: Start ist gesperrt");
     started = FALSE; set_capture(FALSE); set_slots(1, 0, FALSE); new_game(); return bad;
 }
+/* Ton: Richtung je Modus nachrechnen, dann jeden Modus mit Stille am echten Tonserver öffnen */
+static int soundtest(void) {
+    int bad = 0; synth(); cfg_snd[0] = cfg_snd[1] = cfg_snd[2] = 100; static float b[4096 * 8]; double e[8]; for (int i = 0; i < 24; i++) voices[i].id = -1;
+    #define TCHECK(c, ...) do { gboolean o_ = (c); printf("%s  Ton: ", o_ ? "OK    " : "FEHLER"); printf(__VA_ARGS__); puts(""); bad += !o_; } while (0)
+    #define MIX(ID, AZ, M, C) do { voices[0] = (Voice){.id = ID, .az = AZ, .vol = 1, .at = TRUE, .l = .8f - .56f * sinf(AZ), .r = .8f + .56f * sinf(AZ)}; mix(b, 4096, M, C); memset(e, 0, sizeof e); for (int i = 0; i < 4096; i++) for (int k = 0; k < (C); k++) e[k] += b[i * (C) + k] * b[i * (C) + k]; } while (0)
+    static const int want5[8] = {C_FC, C_FR, C_RR, C_RR, C_RL, C_RL, C_RL, C_FL}, want7[8] = {C_FC, C_FR, C_SR, C_RR, C_RL, C_RL, C_SL, C_FL};
+    for (int c = 6; c <= 8; c += 2) {
+        int ok = 0; double lo = 1e9, hi = 0;
+        for (int a = 0; a < 8; a++) {
+            MIX(S_PISTOL, a * PI / 4, c == 8 ? SM_71 : SM_51, c); int m = 0; double sum = 0; for (int k = 0; k < c; k++) if (k != C_LFE) { if (e[k] > e[m] * 1.0001) m = k; sum += e[k]; }
+            const int w = (c == 8 ? want7 : want5)[a]; ok += m == w || e[w] > e[m] * .8; lo = MIN(lo, sum); hi = MAX(hi, sum);
+        }
+        TCHECK(ok == 8 && hi < lo * 1.05, "%s: acht Richtungen kommen aus dem richtigen Lautsprecher, überall gleich laut (%d/8)", c == 8 ? "7.1" : "5.1", ok);
+    }
+    MIX(S_BIGBOOM, 0, SM_51, 6); double tief = e[C_LFE]; voices[0].id = -1; for (int i = 0; i < 4; i++) mix(b, 4096, SM_51, 6);      // ausklingen lassen
+    MIX(S_STEP, 0, SM_51, 6); TCHECK(tief > 1 && e[C_LFE] < 1e-6, "Explosion auf dem Tieftöner (%.1f), Schritte nicht (%.1g)", tief, e[C_LFE]);
+    MIX(S_PISTOL, PI / 2, SM_MONO, 2); TCHECK(e[0] > 0 && e[0] == e[1], "Mono: beide Seiten gleich");
+    MIX(S_PISTOL, PI / 2, SM_STEREO, 2); TCHECK(e[1] > e[0] * 10, "Stereo: rechts ist rechts");
+    MIX(S_PISTOL, PI / 2, SM_PHONES, 2); int f[2] = {-1, -1}; for (int i = 0; i < 4096; i++) for (int k = 0; k < 2; k++) if (f[k] < 0 && fabsf(b[i * 2 + k]) > 1e-4f) f[k] = i;
+    TCHECK(e[1] > e[0] * 3 && f[0] - f[1] >= 25 && f[0] - f[1] <= 35, "Kopfhörer: linkes Ohr hört Geräusche von rechts leiser und %.2f ms später", (f[0] - f[1]) * 1000. / RATE);
+    for (int i = 0; i < 24; i++) voices[i].id = -1;
+    memset(b, 0, sizeof b); const Sinks q = find_sinks();
+    if (!q.def[0]) { printf("ÜBERSPRUNGEN  Kein Tonserver erreichbar\n"); return bad; }
+    printf("        Standardausgang mit %d Kanälen, Dolby-Digital-Ausgang: %s\n", q.ch, q.ac3[0] ? q.ac3 : "keiner");
+    for (int m = 0; m < NSM; m++) { int mode, ch; pa_simple *pa = audio_open(m, &mode, &ch); gboolean ok = pa && pa_simple_write(pa, b, 4096 * ch * 4, NULL) >= 0; TCHECK(ok, "%s: %d Kanäle geöffnet. %s %s", SMN[m], ch, snd_info[0], snd_info[1]); if (pa) pa_simple_free(pa); }
+    return bad;
+}
 static int selftest(const char *dir, const char *part) {            // part: basis, ki0–ki2, netz, tempo oder NULL = alles
     int bad = 0;
     #define PART(n) (!part || !strcmp(part, n))
@@ -4177,17 +4296,17 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     CLICK(M_SET, .5f); CHECK(page == 1, "Klick öffnet Einstellungen");
     shot(dir, "einstellungen", 1280, 720);
     cfg_path = g_strdup_printf("%s/test_einstellungen.ini", dir);
-    CHECK(tab == 0, "Einstellungen beginnen mit dem Reiter Audio"); CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_SND + V_STEP, .25f); CLICK(R_SND + V_SHOT, .75f); CLICK(R_SND + V_REST, 0); CHECK(cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Regler für Laufen, Schüsse und übrige Geräusche"); CLICK(M_TAB + 1, .5f); CHECK(tab == 1, "Reiter Grafik per Maus"); shot(dir, "grafik", 1280, 720);
+    CHECK(tab == 0, "Einstellungen beginnen mit dem Reiter Audio"); CLICK(R_VOL, .3f); CLICK(R_MUTE, .8f); CLICK(R_SMODE, .2f); CHECK(cfg_smode == SM_DOLBY, "Tonmodus wählbar: %s", SMN[cfg_smode]); CLICK(R_SND + V_STEP, .25f); CLICK(R_SND + V_SHOT, .75f); CLICK(R_SND + V_REST, 0); CHECK(cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Regler für Laufen, Schüsse und übrige Geräusche"); CLICK(M_TAB + 1, .5f); CHECK(tab == 1, "Reiter Grafik per Maus"); shot(dir, "grafik", 1280, 720);
     CLICK(R_RES, .2f); CLICK(R_TEX, .2f); CLICK(R_FOV, 1); CLICK(R_BRI, .8f); CLICK(R_FPS, .8f); CLICK(R_GPU, .8f); CHECK(!cfg_gpu, "Berechnung per Maus auf CPU"); CLICK(R_AA, .9f); CHECK(cfg_aa == 2, "Kantenglättung per Maus auf Maximal");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_tex == 1 && cfg_fov == 110 && cfg_bri == 130 && cfg_fps, "Alle Regler reagieren auf die Maus");
-    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_snd[0] = cfg_snd[1] = cfg_snd[2] = 7; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_gpu = TRUE; cfg_load(); CHECK(!cfg_gpu, "CPU-Wahl gespeichert und geladen");
-    CHECK(cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Geräuschregler gespeichert und geladen");
+    cfg_save(); cfg_aa = 0; cfg_vol = 1; cfg_smode = 0; cfg_snd[0] = cfg_snd[1] = cfg_snd[2] = 7; cfg_res = 0; cfg_fov = 70; muted = FALSE; cfg_gpu = TRUE; cfg_load(); CHECK(!cfg_gpu, "CPU-Wahl gespeichert und geladen");
+    CHECK(cfg_smode == SM_DOLBY && cfg_snd[V_STEP] == 50 && cfg_snd[V_SHOT] == 150 && cfg_snd[V_REST] == 0, "Tonmodus und Geräuschregler gespeichert und geladen");
     CHECK(cfg_vol == 30 && muted && cfg_res == 2 && cfg_fov == 110 && cfg_aa == 2, "Einstellungen gespeichert und geladen");
     shot(dir, "geaendert", 1280, 720);
     CLICK(M_RESET, .1f); CHECK(cfg_vol == 30 && muted, "Standardwerte gelten nur für den offenen Reiter");
     sel = M_TAB + 1; press(GDK_KEY_Left, TRUE); CHECK(tab == 0 && sel == M_TAB, "Reiter per Pfeiltaste"); shot(dir, "audio", 1280, 720); press(GDK_KEY_Down, TRUE); CHECK(sel == R_MUTE, "Pfeil runter führt vom Reiter in die Liste");
     sel = R_VOL; press(GDK_KEY_Right, TRUE); CHECK(cfg_vol == 35, "Regler per Pfeiltaste");
-    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && cfg_snd[V_STEP] == 100 && cfg_snd[V_SHOT] == 100 && cfg_snd[V_REST] == 100 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
+    CLICK(M_RESET, .1f); CHECK(cfg_vol == 80 && cfg_smode == SM_AUTO && cfg_snd[V_STEP] == 100 && cfg_snd[V_SHOT] == 100 && cfg_snd[V_REST] == 100 && !muted && cfg_res == 3 && cfg_fov == 90 && cfg_bri == 100 && cfg_aa == 1 && cfg_gpu, "Standardwerte");
     CLICK(M_TAB + 2, .5f); shot(dir, "tasten", 1280, 720); CLICK(M_KEY + A_NADE, .5f); CHECK(grab == A_NADE + 1, "Klick wartet auf die neue Taste"); press(GDK_KEY_f, TRUE); CHECK(!grab && keymap[A_NADE] == GDK_KEY_f, "Granate liegt auf F");
     CLICK(M_KEY + A_FWD, .5f); press(GDK_KEY_E, TRUE); CHECK(keymap[A_FWD] == GDK_KEY_e && keymap[A_USE] == GDK_KEY_w, "Belegte Taste: beide Aktionen tauschen"); shot(dir, "tasten2", 1280, 720);
     CLICK(M_KEY + A_JUMP, .5f); press(GDK_KEY_3, TRUE); CHECK(!grab && keymap[A_JUMP] == GDK_KEY_space && key_msg[0], "Fest belegte Taste wird abgelehnt"); CLICK(M_KEY + A_JUMP, .5f); press(GDK_KEY_Escape, TRUE); CHECK(!grab && page == 1 && keymap[A_JUMP] == GDK_KEY_space, "Esc bricht die Tastenwahl ab");
@@ -4395,6 +4514,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
             CHECK(!glGetError(), "Keine OpenGL-Fehler"); gpu = FALSE; cfg_aa = 1; cfg_res = 3; cfg_map = MAP_HALL; new_game();
         }
     }
+    if (part && !strcmp(part, "ton")) bad += soundtest();
     if (PART("netz")) bad += nettest(dir, 0);
     if (part && !strcmp(part, "netzbombe")) bad += nettest(dir, 1);
     if (part && !strcmp(part, "ausfall")) bad += nettest(dir, 2);
@@ -4409,7 +4529,7 @@ int main(int argc, char **argv) {
         if (self) execv(self, argv);
     }
     nth = CLAMP((int)g_get_num_processors() * 2 / 3, 1, 16);
-    no_tex = argc > 3 && (g_str_has_prefix(argv[3], "ki") || !strcmp(argv[3], "ausfall") || !strcmp(argv[3], "netzbombe") || g_str_has_prefix(argv[3], "bots") || (g_str_has_prefix(argv[3], "karte") && g_ascii_isdigit(argv[3][5])));   // diese Tests zeichnen nichts
+    no_tex = argc > 3 && (g_str_has_prefix(argv[3], "ki") || !strcmp(argv[3], "ausfall") || !strcmp(argv[3], "netzbombe") || !strcmp(argv[3], "ton") || g_str_has_prefix(argv[3], "bots") || (g_str_has_prefix(argv[3], "karte") && g_ascii_isdigit(argv[3][5])));   // diese Tests zeichnen nichts
     if (argc > 1 && !strcmp(argv[1], "--selftest")) { make_world(); new_game(); return selftest(argc > 2 ? argv[2] : ".", argc > 3 ? argv[3] : NULL); }
     g_set_application_name("Johnnys Shooter");
     rs ^= (guint32)g_get_real_time(); if (!rs) rs = 1;
