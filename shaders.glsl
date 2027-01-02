@@ -12,8 +12,8 @@ layout(std140) uniform Globals {
     vec4 uSite;     // Bombenplätze A und B
     vec4 uHouse[3]; // Mitte x, y, vorhanden
     vec4 uFig[9];   // Figurenschatten: Fuß x, y, Sonne
-    vec4 uLamp[32]; // Deckenlampen x, y
-    vec4 uLampC[32];
+    vec4 uLamp[48]; // Deckenlampen x, y
+    vec4 uLampC[48];
     vec4 uMap;      // Kartenmaß x, y, Kantenlänge der Schattenkarte
 };
 const float PI = 3.14159265, FAR = 2500., NEAR = .004;
@@ -43,7 +43,7 @@ void main() {
     vec2 uv = abs(nr.z) > .5 ? wp.xy : vec2(abs(nr.y) > .5 ? wp.x : wp.y, 1. - wp.z / 1.25), gx = dFdx(uv), gy = dFdy(uv), vv = pix() / uView.xy - .5; float vg = 1. - .75 * dot(vv, vv), ao = 1.;
     vec3 l = texture(uLight, (wp.xy + nr.xy * .1) / uMap.xy).rgb + blast(wp.xy + nr.xy * .1);
     if (abs(nr.z) < .5) { ao = .55 + .45 * min(1., min(uv.y, 1. - uv.y) * 7.); if (abs(nr.y) > .5) ao *= .82; }
-    if (nr.z < -.5) for (int i = 0; i < 32; i++) { vec2 d = abs(wp.xy - uLamp[i].xy); float m = max(d.x, d.y), w = fwidth(m); if (uLamp[i].x > 0. && m < .22) { o = vec4((uLampC[i].rgb * 150. + 105.) * mix(1., .2, clamp((m - .17) / w + .5, 0., 1.)) / 255., 1); return; } }
+    if (nr.z < -.5) for (int i = 0; i < 48; i++) { vec2 d = abs(wp.xy - uLamp[i].xy); float m = max(d.x, d.y), w = fwidth(m); if (uLamp[i].x > 0. && m < .22) { o = vec4((uLampC[i].rgb * 150. + 105.) * mix(1., .2, clamp((m - .17) / w + .5, 0., 1.)) / 255., 1); return; } }
     vec4 c = smp(tx, uv, gx, gy); vec3 q = detail(c.rgb * 255., tx, uv, gx, gy, c.a); if (nr.z > .5) q = paintSite(q, wp.xy);
     float t = dist, f = 1. / (1. + t * t * .008), fl = uMisc.x / (1. + t * t * .6), k = (1. - c.a) * f, fg = (1. - f) * 16.;
     o = vec4((q * (c.a + k * (l * ao + fl * vec3(1, .8, .5))) + fg * vec3(.7, .85, 1.3)) * vg / 255., 1);
@@ -168,7 +168,7 @@ const vec3 SAND[4] = vec3[4](vec3(1), vec3(1.02, .84, .60), vec3(.8, .74, .62), 
 void main() {
     vec2 q = pix(); float k = max((q.y - uCam.w) / uView.z, 1e-5), d = uCam.z / k; vec2 dir = uAxes.xy + uAxes.zw * ((q.x - uView.x * .5) / uView.z), p = uCam.xy + dir * d;
     float e = d * d / (uCam.z * uView.z); vec2 gx = uAxes.zw * d / uView.z, gy = dir * e; int m = int(uMisc.w); const float s = .42;      // Ableitungen exakt statt aus Nachbarpunkten
-    vec4 g = textureLod(uMix, (p + 32. - uMap.xy * .5) / 64., 0.); vec3 c = smp(9., p * s, gx * s, gy * s).rgb * 255. * SAND[m], t2;
+    vec4 g = textureLod(uMix, (p + 40. - uMap.xy * .5) / 80., 0.); vec3 c = smp(9., p * s, gx * s, gy * s).rgb * 255. * SAND[m], t2;
     t2 = smp(10., p * s * 1.2, gx * s * 1.2, gy * s * 1.2).rgb * 255.; c = mix(c, t2 * GRS[m], g.r > .01 ? clamp((g.r - .5) * 1.6 + .5 + (t2.g - 100.) * .006 * (1. - abs(2. * g.r - 1.)), 0., 1.) : 0.);
     t2 = smp(11., p * s * 1.1, gx * s * 1.1, gy * s * 1.1).rgb * 255.; c = mix(c, t2 * GRV[m], g.g > .02 ? clamp(g.g * 1.5 - .25 + (t2.g - 120.) * .008 * (1. - abs(2. * g.g - 1.)), 0., 1.) : 0.);
     vec3 sh = vec3(1, 1, 0); vec2 u = (p + (uMap.z - uMap.xy) * .5) / uMap.z; if (u.x > 0. && u.y > 0. && u.x < 1. && u.y < 1.) sh = textureLod(uShade, u, 0.).rgb;

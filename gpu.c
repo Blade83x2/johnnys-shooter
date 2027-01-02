@@ -4,7 +4,7 @@ __asm__(".section .rodata\nshaders:\n.incbin \"shaders.glsl\"\nshaders_end:\n.by
 extern const char shaders_src[] __asm__("shaders");
 enum { G_HALL, G_MESH, G_PRIM, G_SCENE, G_SKY, G_GROUND, G_PART, G_GLOW, G_SELECT, G_FINAL, NPROG };
 enum { T_TEX, T_LEAF, T_LABEL, T_DECAL, T_LIGHT, T_MIX, T_SHADE, T_SKY, NTEX };
-typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[32][4], lampc[32][4], map[4]; } GGlob;
+typedef struct { float cam[4], axes[4], view[4], misc[4], blast[4], sun[4], sunc[4], amb[4], fog[4], site[4], house[3][4], fig[9][4], lamp[NLAMP][4], lampc[NLAMP][4], map[4]; } GGlob;
 static struct {
     GLuint prog[NPROG], tex[NTEX], ubo, vmesh, vscene, vhall, vprim, vspot, vnone, bmesh, imesh, binst, bhall, bprim, bspot;
     GLuint fbo, rcol, rdep, rfbo, rtex, ofbo, otex; int w, h, smp, ow, oh, nhall, maxsmp, map; guint8 up[NT], leaves;
@@ -129,7 +129,7 @@ static gboolean gl_target(int ow, int oh) {                         // Bildspeic
 static void gl_globals(void) {
     static const float LB[4] = {.8f, 1.2f, 4, 14}; GGlob q = {.cam = {cx0, cy0, cz0, HOR}, .axes = {cfx, cfy, crx, cry}, .view = {W, H, SC, fmodf(now_t, 3600)}, .misc = {flashl, LB[cfg_tex], cfg_tex == 0, cur_map}, .blast = {blast_x, blast_y, blast_t > 0 ? blast_t * blast_p : 0, OUTSIDE}, .sun = {env->sun.x, env->sun.y, env->sun.z, 0}, .site = {SITES[0][0], SITES[0][1], SITES[1][0], SITES[1][1]}};
     for (int k = 0; k < 3; k++) { q.sunc[k] = env->sc[k]; q.amb[k] = env->am[k]; q.fog[k] = env->fog[k]; if (cmap->house[k].x) { q.house[k][0] = cmap->house[k].x + 1.5f; q.house[k][1] = cmap->house[k].y + 1.5f; q.house[k][2] = 1; } }
-    q.map[0] = MW; q.map[1] = MH; q.map[2] = SHN / (float)SHR; q.fog[3] = env->fd; for (int i = 0; i < NL && i < 32; i++) { q.lamp[i][0] = lights[i].x + .5f; q.lamp[i][1] = lights[i].y + .5f; q.lampc[i][0] = lights[i].r; q.lampc[i][1] = lights[i].g; q.lampc[i][2] = lights[i].b; }
+    q.map[0] = MW; q.map[1] = MH; q.map[2] = SHN / (float)SHR; q.fog[3] = env->fd; for (int i = 0; i < NL; i++) { q.lamp[i][0] = lights[i].x + .5f; q.lamp[i][1] = lights[i].y + .5f; q.lampc[i][0] = lights[i].r; q.lampc[i][1] = lights[i].g; q.lampc[i][2] = lights[i].b; }
     int n = 0; if (OUTSIDE && gmix) EACH_ID(i) {
         Ent e = ent(i); if (!e.alive || (!is_ki(i) && !started) || n >= 9) continue;
         float am; sun_at(e.x, e.y, &q.fig[n][2], &am); q.fig[n][0] = e.x - env->sun.x / env->sun.z * e.z; q.fig[n++][1] = e.y - env->sun.y / env->sun.z * e.z;

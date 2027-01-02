@@ -88,7 +88,7 @@ Wer zuerst **10 Punkte** hat, gewinnt. Ein Team braucht gemeinsam **20 Punkte**.
 - **Spieler:** KI-Gegner, Netzwerk (der Platz bleibt für einen Mitspieler frei) oder Geschlossen.
 - **Figur:** bei dir und der KI wählbar, bei der KI auch „Zufall“. Netzwerkspieler bringen ihre Figur mit.
 - **Team:** Wer im selben Team ist, kann sich nicht verletzen und sammelt gemeinsam Punkte. Ohne Team kämpft jeder für sich.
-- **Karte und Stärke der KI** stehen darunter. Die Karte wächst mit: bis 3 Plätze 24 × 19 Felder, bis 5 sind es 32 × 25, ab 6 sind es 40 × 31.
+- **Karte und Stärke der KI** stehen darunter. Die Karte wächst mit: bis 3 Plätze 32 × 25 Felder, bis 5 sind es 42 × 33, ab 6 sind es 52 × 41.
 
 Änderungen während einer Runde gelten ab der nächsten. Ist der Platz eines Mitspielers dann nicht mehr da, wird er getrennt.
 

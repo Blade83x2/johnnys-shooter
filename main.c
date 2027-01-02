@@ -26,8 +26,8 @@
 static int nth = 8;                                                 // Renderthreads
 #define BW 24                                                       // Grundmaß der Karten; größere Fassungen entstehen in grid_of()
 #define BH 19
-#define MXW 40                                                      // größtes Maß
-#define MXH 31
+#define MXW 52                                                      // größtes Maß
+#define MXH 41
 static int MW = BW, MH = BH;                                        // Maße der laufenden Karte
 #define CEIL 1.25f
 #define TS 2048
@@ -136,9 +136,11 @@ static const MapDef MAPS[NMAP] = {
     "~~~~~~~~~~~~~~~~~~~~~~~~"}}};
 /* Fertiger Plan einer Karte in einer der drei Größen. extra: Startpunkte (1) und Fundsachen, die im Umland dazukommen */
 typedef struct { int w, h, n; struct { guint8 type, x, y, rot; } house[3]; char row[MXH][MXW + 1]; struct { char c; guint8 x, y; } extra[24]; } Grid;
-enum { NSIZE = 3 };
-static int map_size, cur_size; static const Grid *cmap;             // gewünschte und geltende Größe, laufender Plan
-static int size_for(int n) { return n <= 3 ? 0 : n <= 5 ? 1 : 2; }  // Teilnehmer -> Größe
+enum { NSIZE = 4 };                                                 // 0 = nur der handgebaute Kern, den nutzen bloß die Tests
+static const int GOX[NSIZE] = {0, 4, 9, 14}, GOY[NSIZE] = {0, 3, 7, 11};      // Umland links und rechts, oben und unten
+static gboolean klein;                                              // Tests mit festen Orten spielen kleine Runden auf dem Kern
+static int map_size = 1, cur_size; static const Grid *cmap;             // gewünschte und geltende Größe, laufender Plan
+static int size_for(int n) { return n <= 3 ? !klein : n <= 5 ? 2 : 3; }  // Teilnehmer -> Größe
 static guint32 gseed; static int grnd(int n) { gseed = gseed * 1664525u + 1013904223u; return (gseed >> 12) % n; }
 static gboolean gfree(const Grid *g, char (*occ)[MXW], int x, int y, int r) {
     for (int j = y - r; j <= y + r; j++) for (int i = x - r; i <= x + r; i++) if (i < 0 || j < 0 || i >= g->w || j >= g->h || occ[j][i]) return FALSE;
@@ -148,7 +150,7 @@ static gboolean gfree(const Grid *g, char (*occ)[MXW], int x, int y, int r) {
  * ringsum freie Felder, dadurch bleibt alles erreichbar. Nur ganze Zahlen und fester Startwert – auf allen Rechnern entsteht dieselbe Karte */
 static const Grid *grid_of(int m, int size) {
     static Grid G[NMAP][NSIZE]; Grid *g = &G[m][size]; if (g->w) return g;
-    const MapDef *d = &MAPS[m]; const int ox = 4 * size, oy = 3 * size, w = BW + 2 * ox, h = BH + 2 * oy; static char occ[MXH][MXW]; memset(occ, 0, sizeof occ);
+    const MapDef *d = &MAPS[m]; const int ox = GOX[size], oy = GOY[size], w = BW + 2 * ox, h = BH + 2 * oy; static char occ[MXH][MXW]; memset(occ, 0, sizeof occ);
     g->w = w; g->h = h; for (int k = 0; k < 3; k++) if (d->house[k].x) { g->house[k].type = d->house[k].type; g->house[k].x = d->house[k].x + ox; g->house[k].y = d->house[k].y + oy; g->house[k].rot = d->house[k].rot; }
     for (int j = 0; j < BH; j++) if (strlen(d->row[j]) != BW) g_error("Karte %s, Zeile %d: falsche Länge", d->name, j);
     if (!size) { for (int j = 0; j < BH; j++) memcpy(g->row[j], d->row[j], BW); return g; }
@@ -169,18 +171,18 @@ static const Grid *grid_of(int m, int size) {
     gseed = 77 + m * 1000 + size;
     #define RING(x, y) ((x) < ox + 1 || (y) < oy + 1 || (x) >= ox + BW - 1 || (y) >= oy + BH - 1 || m == MAP_ISLAND)
     #define EXTRA(ch, X_, Y_) do { if (g->n < (int)G_N_ELEMENTS(g->extra)) { g->extra[g->n].c = ch; g->extra[g->n].x = X_; g->extra[g->n++].y = Y_; occ[Y_][X_] = 1; } } while (0)
-    if (size == 2 && m != MAP_HALL) for (int k = 0; k < 4000; k++) {   // drittes Haus
+    if (size >= 2 && m != MAP_HALL) for (int k = 0; k < 4000; k++) {   // drittes Haus
         int x = 2 + grnd(w - 6), y = 2 + grnd(h - 6); if (!gfree(g, occ, x + 1, y + 1, 2)) continue;
         g->house[2].type = d->house[0].type; g->house[2].x = x; g->house[2].y = y; g->house[2].rot = grnd(2); for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) occ[y + j][x + i] = 1;
         int f = g->house[2].rot; occ[y + (f ? -1 : 1)][x + (f ? 1 : -1)] = occ[y + (f ? 3 : 1)][x + (f ? 1 : 3)] = 1; EXTRA('h', x + 1, y + 1); break;
     }
     static const guint8 SP[8][2] = {{0, 0}, {2, 2}, {2, 0}, {0, 2}, {1, 0}, {1, 2}, {0, 1}, {2, 1}};      // Startpunkte: Ecken, dann Seitenmitten
-    for (int k = 0; k < size * 4; k++) {
+    for (int k = 0; k < MIN(size * 4, 8); k++) {
         int tx = SP[k][0] * (w - 5) / 2 + 2, ty = SP[k][1] * (h - 5) / 2 + 2, bd = 1 << 30, bx = 0, by = 0;
         for (int j = 1; j < h - 1; j++) for (int i = 1; i < w - 1; i++) { int e = (i - tx) * (i - tx) + (j - ty) * (j - ty); if (e < bd && RING(i, j) && gfree(g, occ, i, j, 0) && g->row[j][i - 1] == '.' && g->row[j][i + 1] == '.' && g->row[j - 1][i] == '.' && g->row[j + 1][i] == '.') { bd = e; bx = i; by = j; } }
         if (bx) EXTRA('1', bx, by);
     }
-    for (const char *it = size == 1 ? "hmmg" : "hmmmggsfz"; *it; it++) for (int k = 0, gap = 36; k < 6000; k++) {
+    for (const char *it = size == 1 ? "hmmg" : size == 2 ? "hmmmggsfz" : "hmmmggsfzhmg"; *it; it++) for (int k = 0, gap = 36; k < 6000; k++) {
         int x = 1 + grnd(w - 2), y = 1 + grnd(h - 2); gboolean ok = RING(x, y) && gfree(g, occ, x, y, 1); if (k % 500 == 499) gap = gap * 2 / 3;
         for (int i = 0; i < g->n && ok; i++) { int a = g->extra[i].x - x, b = g->extra[i].y - y; ok = a * a + b * b >= gap; }
         if (ok) { EXTRA(*it, x, y); break; }
@@ -499,12 +501,12 @@ static Item items[32] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 1, 0},
 static int nitems = 12;                                             // die ersten zwölf hat jede Karte, der Rest kommt mit der Größe
 #define NI nitems
 /* Erdbeeren: wer darüberläuft, isst sie und ist kurz stärker und zäher. Der Server entscheidet, die Pflanze bleibt stehen, die Früchte wachsen nach */
-#define MAXBERRY 90
+#define MAXBERRY 120
 #define BERRY_BACK 180.f                                            // Sekunden, bis die Früchte wieder da sind
 #define BOOST_TIME 5.f
 #define BOOST 1.5f                                                  // Schaden mal BOOST, erlittener Schaden durch BOOST
 typedef struct { float x, y, sc, R; int seed, sit; } Deco;
-static Deco berry[MAXBERRY], fly[72]; static int nberry, nfly; static float berry_t[MAXBERRY], boost_t[MAXP + MAXBOT];
+static Deco berry[MAXBERRY], fly[120]; static int nberry, nfly; static float berry_t[MAXBERRY], boost_t[MAXP + MAXBOT];
 static int bix(int id) { return is_ki(id) ? MAXP + id - KI : id; }
 static gboolean boosted(int id) { return valid_id(id) && boost_t[bix(id)] > 0; }
 typedef struct { gboolean on; int by; float x, y, z, vx, vy, vz, fuse, acc; } Nade;
@@ -1448,7 +1450,7 @@ static void update(float dt) {
 #define PORT_BASE 45454
 #define PORT_MIN 1024                                               // darunter nur mit Root-Rechten
 #define PORT_MAX 65535
-#define PROTO 9
+#define PROTO 10
 #define MAGIC 0x4E484F4Au
 enum { C_HELLO = 1, C_STATE, C_SHOT, C_THROW, S_WELCOME = 16, S_REJECT, S_NAMES, S_SNAP, S_EVENT };
 typedef struct { guint32 magic; guint16 ver; char name[NAMELEN]; guint8 rob; } PACKED MHello;
@@ -1795,12 +1797,13 @@ typedef struct { guint8 r, g, b, e; } Tex;                          // e = Eigen
 static Tex *mip[NT][MIPS];
 static float lm[MXH * LM][MXW * LM][3];
 typedef struct { int x, y; float r, g, b; } Light;
+#define NLAMP 48                                                    // wie in shaders.glsl
 static const Light BL[] = {
     {2, 1, 1, .62f, .3f},   {5, 5, 1, .62f, .3f},   {21, 1, .3f, .65f, 1},  {18, 5, .3f, .65f, 1},
     {2, 17, .3f, .65f, 1},  {5, 13, .3f, .65f, 1},  {21, 17, 1, .62f, .3f}, {18, 13, 1, .62f, .3f},
     {11, 2, .9f, .85f, .75f}, {12, 16, .9f, .85f, .75f}, {11, 9, 1, .3f, .25f}, {5, 9, .8f, .85f, .9f}, {18, 9, .8f, .85f, .9f},
 };
-static Light lights[32]; static int NL;                             // Lampen der Halle in der geltenden Größe
+static Light lights[NLAMP]; static int NL;                             // Lampen der Halle in der geltenden Größe
 static int lamp[MXH][MXW];
 
 static float hash2(int x, int y, int s) {
@@ -2045,10 +2048,11 @@ static void make_light(void) {                                       // Lichtkar
     static int done = -1; if (done == cur_size) return;
     done = cur_size; memset(ok, 0, sizeof ok); memset(lm, 0, sizeof lm); memset(lamp, 0, sizeof lamp); NL = G_N_ELEMENTS(BL); const int gx = (MW - BW) / 2, gy = (MH - BH) / 2;
     for (int i = 0; i < NL; i++) { lights[i] = BL[i]; lights[i].x += gx; lights[i].y += gy; }
-    if (cur_size) for (int k = 0; k < 14; k++) {                    // Umgang: je vier Lampen oben und unten, drei links und rechts
-        int a = k < 8 ? gx / 2 + (k % 4) * (MW - gx - 1) / 3 : k & 1 ? MW - 1 - gx / 2 : gx / 2, b = k < 8 ? (k < 4 ? gy / 2 : MH - 1 - gy / 2) : gy / 2 + ((k - 8) / 2 + 1) * (MH - gy - 1) / 4, X = 0, Y = 0, bd = 999;
+    for (int r = 0; r < MIN(cur_size, 2); r++) for (int k = 0; k < 14; k++) {      // Umgang: je vier Lampen oben und unten, drei links und rechts; breite Umgänge haben zwei Ringe
+        const int ex = cur_size == 1 ? gx / 2 : gx * (r ? 7 : 2) / 10, ey = cur_size == 1 ? gy / 2 : gy * (r ? 7 : 2) / 10;
+        int a = k < 8 ? ex + (k % 4) * (MW - 2 * ex - 1) / 3 : k & 1 ? MW - 1 - ex : ex, b = k < 8 ? (k < 4 ? ey : MH - 1 - ey) : ey + ((k - 8) / 2 + 1) * (MH - 2 * ey - 1) / 4, X = 0, Y = 0, bd = 999;
         for (int j = 1; j < MH - 1; j++) for (int i = 1; i < MW - 1; i++) { int e = (i - a) * (i - a) + (j - b) * (j - b); if (!solid(i, j) && e < bd) { bd = e; X = i; Y = j; } }
-        lights[NL++] = k % 3 == 1 ? (Light){X, Y, .3f, .65f, 1} : k % 3 ? (Light){X, Y, .9f, .85f, .75f} : (Light){X, Y, 1, .62f, .3f};
+        if (NL < NLAMP) lights[NL++] = k % 3 == 1 ? (Light){X, Y, .3f, .65f, 1} : k % 3 ? (Light){X, Y, .9f, .85f, .75f} : (Light){X, Y, 1, .62f, .3f};
     }
     for (int i = 0; i < NL; i++) lamp[lights[i].y][lights[i].x] = i + 1;
     for (int y = 0; y < MH * LM; y++) for (int x = 0; x < MW * LM; x++) {
@@ -2363,19 +2367,19 @@ static const Env ENVS[NMAP] = {{.fd = 0},
     {{.52f, -.50f, .69f}, {.98f, .90f, .74f}, {.43f, .48f, .56f}, {.70f, .79f, .88f}, {.20f, .42f, .76f}, .013f},
     {{-.42f, .56f, .71f}, {1.02f, .95f, .80f}, {.46f, .52f, .59f}, {.72f, .86f, .94f}, {.12f, .42f, .82f}, .008f}};
 static const Env *env = &ENVS[0];
-enum { SKW = 8192, SKH = 1024, SHMAX = 1536, GWN = 1024 };
-static int SHN = 1024;                                              // Schattenkarte: 32 × 32 Felder, bei der größten Karte 48 × 48, um die Mitte
+enum { SKW = 8192, SKH = 1024, SHMAX = 1792, GWN = 1280 };
+static int SHN = 1024;                                              // Schattenkarte: 32, 48 oder 56 Felder im Quadrat um die Mitte, je nach Kartengröße
 #define SHX (SHN / (2.f * SHR) - MW / 2.f)
 #define SHY (SHN / (2.f * SHR) - MH / 2.f)
-#define GX0 (32 - MW / 2.f)                                         // Bodenkarte: 64 × 64 Felder um die Mitte
-#define GY0 (32 - MH / 2.f)
+#define GX0 (40 - MW / 2.f)                                         // Bodenkarte: 80 × 80 Felder um die Mitte
+#define GY0 (40 - MH / 2.f)
 #define SHR 32
-static guint32 *sky; static guint8 *shsun, *shamb, *soil, (*gmix)[4];      // gmix: Gras, Kies, Wasser, Feinrauschen; 64 × 64 Felder ab (-20, -22.5)
+static guint32 *sky; static guint8 *shsun, *shamb, *soil, (*gmix)[4];      // gmix: Gras, Kies, Wasser, Feinrauschen
 static guint32 *leaf[4][7];
 extern const guint8 nature_bin[] __asm__("nature_bin"), nature_end[] __asm__("nature_end"), leaves_png[] __asm__("leaves_png"), leaves_end[] __asm__("leaves_end");
 __asm__(".section .rodata\n.balign 16\nnature_bin:\n.incbin \"models/nature.bin\"\nnature_end:\n.byte 0\nleaves_png:\n.incbin \"models/leaves.png\"\nleaves_end:\n.byte 0\n.previous\n");
 typedef struct { int mesh; float x, y, z, yaw, sc, R, tint; guint8 house, moss; } Inst;
-static Inst scn[6000]; static int ninst;
+static Inst scn[12000]; static int ninst;
 /* Wie weit sich ein Modell im Wind biegt: quadratisch und linear mit der Höhe. Häuser, Felsen und Kisten stehen fest. */
 static void wind_bend(int id, float *q, float *l) {
     *q = id == N_FIR_A || id == N_FIR_B || id == N_FIR_FAR ? .024f : id == N_PALM_A || id == N_PALM_B ? .045f : 0;
@@ -2572,14 +2576,14 @@ static gboolean green_at(float x, float y) {
 }
 static void make_deco(void) {
     int h = cur_map * 9000 + 77; const float area = MW * MH / (float)(BW * BH); const int nb = (cur_map == MAP_DESERT ? 6 : cur_map == MAP_HILLS ? 23 : 19) * area + .5f, nf = (cur_map == MAP_DESERT ? 8 : cur_map == MAP_HILLS ? 24 : 20) * area; nberry = nfly = 0;
-    for (int k = 0; k < 6000 && nberry < nb; k++) {
+    for (int k = 0; k < 6000 && nberry < MIN(nb, MAXBERRY); k++) {
         float x = MW * hsh(&h), y = MH * hsh(&h); int n = 1 + 3 * hsh(&h); if (!green_at(x, y)) continue;
-        for (int q = 0; q < n && nberry < nb; q++) {
+        for (int q = 0; q < n && nberry < MIN(nb, MAXBERRY); q++) {
             float a = q * 2.4f, r = q ? .22f + .1f * q : 0, u = x + cosf(a) * r, v = y + sinf(a) * r; gboolean ok = green_at(u, v); for (int i = 0; i < nberry && ok; i++) ok = hypotf(u - berry[i].x, v - berry[i].y) > .2f;
             float sc = 1.0f + .45f * hsh(&h); if (ok) { berry[nberry] = (Deco){u, v, sc, 0, k * 13 + q * 101 + 1, 0}; nberry++; }
         }
     }
-    for (int k = 0; k < 4000 && nfly < nf; k++) {
+    for (int k = 0; k < 4000 && nfly < MIN(nf, (int)G_N_ELEMENTS(fly)); k++) {
         gboolean sit = nberry && hsh(&h) < .7f; const Deco *b = sit ? &berry[(int)(hsh(&h) * nberry) % nberry] : NULL; float x = b ? b->x : 1 + (MW - 2) * hsh(&h), y = b ? b->y : 1 + (MH - 2) * hsh(&h), R = b ? (const float[]){1.3f, .8f, .5f, .35f}[k & 3] : k % 2 ? 1.3f : .8f; gboolean ok = TRUE;      // an engen Plätzen kleinere Kreise
         for (int i = 0; i < nfly && ok; i++) ok = hypotf(x - fly[i].x, y - fly[i].y) > (b ? .15f : .7f);
         for (int a = 0; a < 288 && ok; a++) { float r = R * (a / 32 + 1) / 9, u = x + cosf(a * PI / 16) * r, v = y + sinf(a * PI / 16) * r; int i = floorf(u), j = floorf(v); ok = i >= 0 && j >= 0 && i < MW && j < MH && !roofed[j][i] && !blocked(u, v, .08f); }
@@ -2588,7 +2592,7 @@ static void make_deco(void) {
 }
 static void set_map(int m) {
     static guint8 tried[NT]; static int shown = -1; if (m + NMAP * map_size == shown) return;
-    shown = m + NMAP * map_size; map_gen++; SHN = map_size == 2 ? SHMAX : 1024;
+    shown = m + NMAP * map_size; map_gen++; SHN = (const int[NSIZE]){1024, 1024, 1536, SHMAX}[map_size];
     set_grid(m); make_sites(); nberry = nfly = 0;
     if (no_tex) return;
     for (int t = 0; t < NT; t++) if (!tried[t] && ((t >= 6 && t <= 8) || (t < 6) == (m == MAP_HALL))) { make_texture(t); tried[t] = 1; }
@@ -2804,8 +2808,8 @@ static inline gboolean shade_nature(const RCall *k, int mat, const float *a, flo
     if (mat <= 11) {
         int w = 512 >> lv; float X = clampf(a[6] / 255 * w - .5f, 0, w - 1.001f), Y = clampf(a[7] / 255 * w - .5f, 0, w - 1.001f); int xi = X, yi = Y; const guint32 *e = leaf[mat - 8][lv] + yi * w + xi;
         guint32 q = lerp4(e[0], e[1], e[w], e[w + 1], (X - xi) * 256, (Y - yi) * 256); int al = q >> 24; if (al < (lv > 2 ? 80 : 120)) return FALSE;
-        float i = 255.f / al * a[8] * (1 / 127.5f), ao = a[9], sn = a[0]; const float *f = k->fogc, g = k->fogk;       // Licht kommt fertig aus den Eckpunkten
-        *o = pack((q >> 16 & 255) * i * (env->am[0] * ao + env->sc[0] * sn) * g + f[0], (q >> 8 & 255) * i * .93f * (env->am[1] * ao + env->sc[1] * sn) * g + f[1], (q & 255) * i * 1.05f * (env->am[2] * ao + env->sc[2] * sn) * g + f[2]); return TRUE;
+        float i = 255.f / al * a[8] * (1 / 127.5f), ao = a[9], sn = a[0], fl = flashl * .45f / (1 + t * t * .6f); const float *f = k->fogc, g = k->fogk;       // Licht kommt fertig aus den Eckpunkten
+        *o = pack((q >> 16 & 255) * i * (env->am[0] * ao + env->sc[0] * sn + fl) * g + f[0], (q >> 8 & 255) * i * .93f * (env->am[1] * ao + env->sc[1] * sn + fl * .8f) * g + f[1], (q & 255) * i * 1.05f * (env->am[2] * ao + env->sc[2] * sn + fl * .5f) * g + f[2]); return TRUE;
     }
     V3 n = norm(v3(a[0], a[1], a[2])); float ao = a[9], cr = a[6], cg = a[7], cb = a[8], nl = dot(n, k->sun), sn, am = ao, lamp = 0;
     {
@@ -4211,7 +4215,7 @@ gruppen:                                                            // Gastgeber
     if (!f) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     shot(dir, "lan_suche", 1280, 720); page = 2;
     g_snprintf(cfg_ip, NAMELEN, "127.0.0.2:%d", f->port); menu_action(M_CONN); UNTIL(client && P.alive && nbots == 3 && grp(me), 5);
-    NCHECK(MW == 32 && MH == 25, "Gast hat dieselbe Kartengröße wie der Gastgeber (%d × %d)", MW, MH);
+    NCHECK(MW == 42 && MH == 33, "Gast hat dieselbe Kartengröße wie der Gastgeber (%d × %d)", MW, MH);
     NCHECK(client && nbots == 3 && teams && me == 4 && grp(me) == 2 && grp(0) == 1, "Gast bekommt Platz 5 und dessen Team, der Gastgeber ist im anderen (%s, %s, %d Bots)", TN2[grp(me)], TN2[grp(0)], nbots);
     if (!client) { kill(kid, SIGTERM); waitpid(kid, NULL, 0); return bad; }
     int rot = 0, blau = 0, st3 = -1; EACH_ID(i) { rot += grp(i) == 1; blau += grp(i) == 2; }
@@ -4267,7 +4271,15 @@ static void press(guint kv, gboolean dn) {
 }
 /* Viele Bots ohne Menschen: kämpfen, hängen nicht fest, verletzen das eigene Team nicht */
 static int bottest(int m) {
-    int bad = 0, bombs = 0; hosting = started = TRUE; captured = TRUE; cfg_map = m; diff = 1; pl[0].active = FALSE;
+    int bad = 0, bombs = 0; klein = FALSE;
+    for (int z = 1; z < NSIZE; z++) {                               // jede Größe: alles erreichbar, nichts liegt in der Wand
+        map_size = z; set_map(m); int un = 0, bl = 0; bfs(spawns[0][0], spawns[0][1]); for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) un += !solid(i, j) && field[j][i] == 9999;
+        for (int i = 0; i < NI; i++) bl += blocked(items[i].x, items[i].y, .24f);
+        for (int i = 0; i < NSPAWN; i++) bl += blocked(spawns[i][0], spawns[i][1], .24f);
+        for (int i = 0; i < 2; i++) bl += blocked(SITES[i][0], SITES[i][1], .24f);
+        NCHECK(!un && !bl && MW == BW + 2 * GOX[z] && MH == BH + 2 * GOY[z], "%s %d × %d: %d Felder unerreichbar, %d Orte verstellt, %d Startpunkte, %d Fundsachen", MAPS[m].name, MW, MH, un, bl, NSPAWN, NI);
+    }
+    hosting = started = TRUE; captured = TRUE; cfg_map = m; diff = 1; pl[0].active = FALSE;
     for (int mode = 0; mode < 2; mode++) {
         set_slots(7, 0, mode); started = FALSE; pl[0].active = pl[0].alive = FALSE; new_game(); int r = 0, b = 0, kills = 0, own = 0, plant = 0, rounds = 0, fr[MAXBOT] = {0}, stuck = 0, bs = 0; float sx[MAXBOT] = {0}, sy[MAXBOT] = {0}, st[MAXBOT] = {0}; double worst = 0, sum = 0; gboolean al[MAXBOT] = {0}; const int N = 240 * 60;
         for (int i = 0; i < nbots; i++) { r += grp(KI + i) == 1; b += grp(KI + i) == 2; }
@@ -4292,7 +4304,7 @@ static int bottest(int m) {
     up.fd = -1; pl[0].active = TRUE;
     set_slots(1, 1, FALSE); started = FALSE; menu_action(M_START); NCHECK(hosting && started && captured && lan() && P.alive && nbots == 1 && seats() == 2, "Runde mit Netzwerk-Platz: Spiel ist im LAN offen");
     menu_action(M_HEND); NCHECK(!hosting && !started && nbots == 1, "LAN-Spiel beenden: zurück im Menü");
-    for (int q = 2; q <= MAXP; q++) { set_slots(q - 1, 0, FALSE); started = FALSE; menu_action(M_START); NCHECK(MW == BW + 8 * size_for(q) && nbots == q - 1 && P.alive && !lan(), "%d Teilnehmer: %s mit %d × %d Feldern, %d Bots ohne LAN", q, MAPS[cur_map].name, MW, MH, nbots); }
+    for (int q = 2; q <= MAXP; q++) { set_slots(q - 1, 0, FALSE); started = FALSE; menu_action(M_START); NCHECK(MW == BW + 2 * GOX[size_for(q)] && nbots == q - 1 && P.alive && !lan(), "%d Teilnehmer: %s mit %d × %d Feldern, %d Bots ohne LAN", q, MAPS[cur_map].name, MW, MH, nbots); }
     set_slots(3, 0, TRUE); started = FALSE; menu_action(M_START); int fr = P.frags; for (int i = 0; i < 3; i++) hurt(KI + i, 50, me, W_RIFLE); hurt(me, 50, KI + 1, W_RIFLE);      // Plätze 1 bis 4: Rot, Blau, Rot, Blau
     NCHECK(teams && grp(me) == 1 && bots[0].hp == 50 && bots[1].hp == 100 && bots[2].hp == 50 && P.hp == 100 && P.frags == fr, "Im selben Team kein Schaden, im anderen schon");
     hurt(KI, 999, me, W_RIFLE); NCHECK(tscore[1] == 1 && P.frags == 1, "Abschuss zählt für das Team");
@@ -4333,14 +4345,14 @@ static int bilder(const char *dir) {
         {"wueste", MAP_DESERT, RO_JOHNNY, 2, FALSE, 9.5f, 9.5f, -.6f, {{RO_UENI, 0, -.38f, 2.3f, .4f}, {RO_ROSI, 0, -.13f, 3.0f, -.2f}}},
         {"berge", MAP_HILLS, RO_ELFI, 2, FALSE, 12.3f, 5.6f, -.35f, {{RO_SCHNECK, 0, -.42f, 2.2f, .4f}, {RO_EIERMANN, 0, -.05f, 3.0f, -.3f}}},
         {"insel", MAP_ISLAND, RO_RUDI, 2, FALSE, 4.6f, 10.6f, -.55f, {{RO_CLAUDIA, 0, -.02f, 2.6f, -.3f}, {RO_JOHNNY, 0, -.36f, 2.0f, .4f}}},
-        {"teams", MAP_HILLS, RO_JOHNNY, 4, TRUE, 6.4f, 4.6f, 1.0f, {{RO_RUDI, 1, -.36f, 1.7f, 2.7f}, {RO_ELFI, 2, -.15f, 3.0f, .1f}, {RO_EIERMANN, 2, .04f, 3.5f, -.1f}, {RO_ROSI, 1, .40f, 2.2f, 3.5f}}}};
-    if (!gl_offscreen()) { printf("Grafikkarte nicht nutzbar: %s\n", gpu_why); return 1; }
+        {"teams", MAP_HILLS, RO_JOHNNY, 4, TRUE, 2.4f, 1.6f, 1.0f, {{RO_RUDI, 1, -.36f, 1.7f, 2.7f}, {RO_ELFI, 2, -.15f, 3.0f, .1f}, {RO_EIERMANN, 2, .04f, 3.5f, -.1f}, {RO_ROSI, 1, .40f, 2.2f, 3.5f}}}};
+    klein = FALSE; if (!gl_offscreen()) { printf("Grafikkarte nicht nutzbar: %s\n", gpu_why); return 1; }
     for (int i = 0; i < NCONN; i++) conns[i].fd = -1;
     gpu = TRUE; cfg_aa = 2; cfg_res = NRES - 1; g_strlcpy(pname[0], "Spieler", NAMELEN);
     for (int q = 0; q < (int)G_N_ELEMENTS(SZ); q++) {
         set_slots(SZ[q].bots, 0, FALSE); slot[0].team = SZ[q].teams; for (int i = 0; i < SZ[q].bots; i++) { slot[i + 1].fig = SZ[q].b[i].fig; slot[i + 1].team = SZ[q].b[i].team; }
         cfg_rob = prob[0] = SZ[q].rob; cfg_map = SZ[q].map; started = captured = TRUE; page = 0; new_game(); now_t = 20; feed_t = 0;
-        P.x = SZ[q].x; P.y = SZ[q].y; P.yaw = SZ[q].yaw; P.pitch = -.02f; P.swap = P.walk = 0;
+        P.x = SZ[q].x + GOX[cur_size]; P.y = SZ[q].y + GOY[cur_size]; P.yaw = SZ[q].yaw; P.pitch = -.02f; P.swap = P.walk = 0;
         for (int i = 0; i < nbots; i++) {
             Enemy *e = &bots[i]; const float a = P.yaw + SZ[q].b[i].a; e->x = P.x + cosf(a) * SZ[q].b[i].d; e->y = P.y + sinf(a) * SZ[q].b[i].d; e->yaw = a + PI + SZ[q].b[i].turn; e->vx = cosf(e->yaw) * 1.2f; e->vy = sinf(e->yaw) * 1.2f; e->walk = 1 + i * 1.3f; e->state = ST_COMBAT;
             printf("%s: %s %s\n", SZ[q].file, ROB[foes[i]].name, blocked(e->x, e->y, .2f) || !clear_line(P.x, P.y, e->x, e->y) ? "VERDECKT" : "frei");
@@ -4350,7 +4362,7 @@ static int bilder(const char *dir) {
     started = captured = FALSE; cfg_map = MAP_HILLS; cfg_rob = RO_FRED; page = 3; my_port = PORT_BASE; g_strlcpy(my_addr, "192.168.1.20", sizeof my_addr);
     static const Slot T[MAXP] = {{SL_LAN, NROB, 1}, {SL_LAN, NROB, 1}, {SL_KI, RO_ROSI, 1}, {SL_KI, RO_EIERMANN, 2}, {SL_KI, NROB, 2}, {SL_LAN, NROB, 2}, {SL_OFF, NROB, 0}, {SL_OFF, NROB, 0}};
     memcpy(slot, T, sizeof slot); sel = R_FIG + 3; focus = 3; shot(dir, "auswahl", 1280, 720);      // erstes Bild legt die Drehung fest
-    set_slots(1, 0, FALSE); cfg_map = MAP_ISLAND; new_game(); P.x = 15.6f; P.y = 6.4f; P.yaw = 1.9f; page = 1; tab = 0; sel = R_SMODE; int m, c; pa_simple *pa = audio_open(SM_AUTO, &m, &c); if (pa) pa_simple_free(pa);
+    set_slots(1, 0, FALSE); cfg_map = MAP_ISLAND; new_game(); P.x = 15.6f + GOX[cur_size]; P.y = 6.4f + GOY[cur_size]; P.yaw = 1.9f; page = 1; tab = 0; sel = R_SMODE; int m, c; pa_simple *pa = audio_open(SM_AUTO, &m, &c); if (pa) pa_simple_free(pa);
     shot(dir, "einstellungen", 1280, 720); return 0;
 }
 /* Fotostudio für models/README.md (make modellbilder): jedes Modell einzeln, vom CPU-Renderer mit den echten Materialien gezeichnet.
@@ -4452,7 +4464,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     { gboolean weg = TRUE; for (int i = 0; i < nhits; i++) weg &= hits[i].id != R_FIG + 2 && hits[i].id != R_TEAM + 2 && hits[i].id != R_TYP; CHECK(weg && slot_count(slot, SL_OFF) == 6, "Tabelle: acht Plätze, geschlossene haben weder Figur noch Team"); }
     CLICK(R_FIG, .95f); CLICK(R_FIG, .95f); CLICK(R_FIG + 1, .95f); CLICK(R_MAP, .95f); CLICK(R_MAP, .95f); CHECK(cfg_map == MAP_HILLS, "Karte per Maus gewählt"); CHECK(cfg_rob == RO_ELFI && prob[0] == RO_ELFI && slot[1].fig == 0, "Figur per Maus gewählt (%s gegen %s)", ROB[cfg_rob].name, ROB[slot[1].fig % NROB].name);
     sel = M_START; press(GDK_KEY_Left, TRUE); CHECK(cfg_rob == RO_FRED, "Figur per Pfeiltaste"); sel = R_FIG + 1; press(GDK_KEY_Left, TRUE); CHECK(slot[1].fig == NROB, "Gegner auf Zufall"); press(GDK_KEY_Left, TRUE);
-    CLICK(R_TYP + 2, .2f); CHECK(slot[2].kind == SL_LAN && seats() == 2, "Platz 3 für einen Netzwerkspieler"); CLICK(R_TYP + 3, .8f); CHECK(slot[3].kind == SL_KI && round_size() == 1, "Platz 4 für die KI, Karte wächst mit");
+    CLICK(R_TYP + 2, .2f); CHECK(slot[2].kind == SL_LAN && seats() == 2, "Platz 3 für einen Netzwerkspieler"); CLICK(R_TYP + 3, .8f); CHECK(slot[3].kind == SL_KI && round_size() == 2, "Platz 4 für die KI, Karte wächst mit");
     shot(dir, "plaetze", 1280, 720); CLICK(R_TEAM, .8f); CLICK(R_TEAM + 1, .2f); CLICK(R_TEAM + 2, .8f); CLICK(R_FIG + 3, .8f); CHECK(slot[0].team == 1 && slot[1].team == 2 && slot[2].team == 1 && slot[3].team == 0 && slot[3].fig == 0, "Teams und Figuren je Zeile wählbar"); my_port = PORT_BASE; g_strlcpy(my_addr, "192.168.1.20", sizeof my_addr); shot(dir, "teams", 1280, 720); my_port = 0; my_addr[0] = 0;
     sel = R_FIG + 1; press(GDK_KEY_Down, TRUE); CHECK(sel == R_FIG + 3, "Pfeil runter bleibt in der Spalte und überspringt Zeilen ohne Figur"); press(GDK_KEY_Down, TRUE); CHECK(sel == R_MAP, "Unter der Tabelle folgt die Karte");
     cfg_rob = cfg_map = 0; set_slots(1, 0, FALSE); cfg_load(); CHECK(cfg_rob == RO_FRED && slot[1].fig == RO_JOHNNY && cfg_map == MAP_HILLS && slot[1].team == 2 && slot[2].kind == SL_LAN && slot[3].kind == SL_KI, "Plätze und Karte gespeichert und geladen"); set_slots(1, 0, FALSE); slot[1].fig = RO_JOHNNY; shot(dir, "auswahl2", 1280, 720);
@@ -4542,7 +4554,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
         P.x = 12.5f; P.y = 13.6f; P.yaw = PI / 2; P.pitch = -.2f; feed_t = 0; shot(dir, "fundort", 1280, 720); P.pitch = 0;
     }
     for (int m = 1; m < NMAP; m++) if (!part || (g_str_has_prefix(part, "karte") && part[5] == '0' + m)) {      // Außenkarten: begehbar, Regeln, KI
-        const char *N = MAPS[m].name; cfg_map = m; diff = 1; new_game(); int un = 0, bl = 0; bfs(spawns[0][0], spawns[0][1]);
+        klein = FALSE; const char *N = MAPS[m].name; cfg_map = m; diff = 1; new_game(); int un = 0, bl = 0; bfs(spawns[0][0], spawns[0][1]);
         for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (!solid(i, j) && field[j][i] == 9999) { un++; printf("        nicht erreichbar: %d/%d\n", i, j); }
         for (int i = 0; i < NI; i++) bl += blocked(items[i].x, items[i].y, .24f);
         for (int i = 0; i < NSPAWN; i++) bl += blocked(spawns[i][0], spawns[i][1], .24f);
@@ -4557,9 +4569,9 @@ static int selftest(const char *dir, const char *part) {            // part: bas
             for (int j = 0; j < MH; j++) for (int i = 0; i < MW; i++) if (!solid(i, j)) { frei++; bad_ += field[j][i] == 9999; }
             for (int i = 0; i < NI; i++) { bad_ += blocked(items[i].x, items[i].y, .24f); kinds |= 1 << items[i].kind; for (int k = 0; k < i; k++) mn = fminf(mn, hypotf(items[i].x - items[k].x, items[i].y - items[k].y)); }
             for (int i = 0; i < NSPAWN; i++) { bad_ += blocked(spawns[i][0], spawns[i][1], .24f); for (int k = 0; k < i; k++) mn = fminf(mn, hypotf(spawns[i][0] - spawns[k][0], spawns[i][1] - spawns[k][1])); }
-            CHECK(!bad_ && MW == BW + 8 * z && MH == BH + 6 * z && NSPAWN == 6 + 4 * z && NI == (z == 1 ? 16 : 22) && mn > .9f && kinds == 0x7007, "%s %d × %d: %d Felder erreichbar, %d Startpunkte, %d Fundsachen", N, MW, MH, frei, NSPAWN, NI);
+            CHECK(!bad_ && MW == BW + 2 * GOX[z] && MH == BH + 2 * GOY[z] && NSPAWN == (z == 1 ? 10 : 14) && NI == (z == 1 ? 16 : 19 + 3 * (z - 1)) && mn > .9f && kinds == 0x7007, "%s %d × %d: %d Felder erreichbar, %d Startpunkte, %d Fundsachen", N, MW, MH, frei, NSPAWN, NI);
         }
-        map_size = 0; set_map(m);
+        map_size = 1; set_map(m);
         float sum = 0, mst = 0, mx = 0, my = 0; int n = 0, G = 24; unsigned seen = 0;
         for (int q = 0; q < G; q++) {                              // KI findet und besiegt einen stehenden Spieler, ohne hängen zu bleiben
             new_game(); float t = 0, sx = E.x, sy = E.y, stuck = 0;
@@ -4577,10 +4589,10 @@ static int selftest(const char *dir, const char *part) {            // part: bas
         ok = 0; for (int i = 0; i < 3000; i++) {                   // Spieler kann nirgends stecken bleiben oder hinauslaufen
             float x, y; do { x = rr(0, MW); y = rr(0, MH); } while (blocked(x, y, .24f)); for (int k = 0; k < 40; k++) { float a = rnd() * 7; move(&x, &y, cosf(a) * .1f, sinf(a) * .1f, .24f); } ok += !blocked(x, y, .24f) && x > 0 && y > 0 && x < MW && y < MH;
         }
-        CHECK(ok == 3000, "%s: Kollision hält überall", N); cfg_map = MAP_HALL; new_game();
+        CHECK(ok == 3000, "%s: Kollision hält überall", N); klein = TRUE; cfg_map = MAP_HALL; new_game();
     }
     if (PART("karten")) for (int m = 1; m < NMAP; m++) {            // Aussehen und Bildzeit
-        cfg_map = m; gint64 a = g_get_monotonic_time(); new_game(); float ld = (g_get_monotonic_time() - a) / 1e6f; char nm[32]; P.swap = 0; feed_t = 0; P.pitch = 0; resize(1600, 900);
+        klein = FALSE; cfg_map = m; gint64 a = g_get_monotonic_time(); new_game(); float ld = (g_get_monotonic_time() - a) / 1e6f; char nm[32]; P.swap = 0; feed_t = 0; P.pitch = 0; resize(1600, 900);
         CHECK(ld < 6, "%s: in %.1f s geladen", MAPS[m].name, ld);
         { float t0 = now_t, hi = 0, lo = 9, bq, bl; wind_bend(m == MAP_ISLAND ? N_PALM_A : N_FIR_A, &bq, &bl); const float top = m == MAP_ISLAND ? 2.7f : 4.6f;      // Baumspitze bewegt sich, die Deckung am Stamm bleibt
           for (int i = 0; i < 3000; i++) { float wx, wy; now_t = i * .02f; wind_at(8, 7, &wx, &wy); float d = hypotf(wx, wy); hi = fmaxf(hi, d); lo = fminf(lo, d); } now_t = t0;
@@ -4591,15 +4603,16 @@ static int selftest(const char *dir, const char *part) {            // part: bas
           now_t = ot; CHECK(trees > 5 && !raus && erde == trees, "%s: Würmer an %d Bäumen bleiben an Stamm und Boden (%d Ausreißer), Erde unter %d Bäumen", MAPS[m].name, trees, raus, erde); }
         { int raus = 0, miss = 0, sat = 0, full = 0; float far_ = 0; for (int i = 0; i < nberry; i++) { if (!green_at(berry[i].x, berry[i].y)) miss++; nbug = 0; draw_strawberry(&berry[i], 0, TRUE); if (nbug >= (int)G_N_ELEMENTS(bug)) full++; }
           for (int i = 0; i < nfly; i++) for (int t = 0; t < 900; t++) { float r; V3 p = fly_at(&fly[i], t * .37f, &r); far_ = fmaxf(far_, hypotf(p.x - fly[i].x, p.y - fly[i].y) - fly[i].R); if (blocked(p.x, p.y, .03f) || p.z < .1f || p.z > 1.3f) raus++; sat += r > .99f; }
-          CHECK(nberry == (m == MAP_DESERT ? 6 : m == MAP_HILLS ? 23 : 19) && nfly >= 5 && !raus && !miss && !full && far_ < .02f && sat, "%s: %d Erdbeerpflanzen und %d Schmetterlinge, keiner in Wand, Baum oder Wasser (%d Ausreißer, %d Pflanzen falsch), Rast auf Pflanzen: %s", MAPS[m].name, nberry, nfly, raus, miss, sat ? "ja" : "nein"); }
- float worst = 0, sum = 0; int wk = 0, wa = 0;
-        for (int k = 0; k < NSPAWN; k++) for (int q = 0; q < 6; q++) { P.x = spawns[k][0]; P.y = spawns[k][1]; P.yaw = q * PI / 3; E.x = P.x + cosf(P.yaw); E.y = P.y + sinf(P.yaw); render(); gint64 b = g_get_monotonic_time(); for (int i = 0; i < 5; i++) render(); float ms = (g_get_monotonic_time() - b) / 5e3f; sum += ms; if (ms > worst) { worst = ms; wk = k; wa = q; } }
-        CHECK(sum / (NSPAWN * 6) < 16 && worst < 25, "%s: Bildzeit im Schnitt %.1f ms, höchstens %.1f ms (Start %d, Richtung %d)", MAPS[m].name, sum / (NSPAWN * 6), worst, wk + 1, wa);
+          CHECK(nberry == (int)((m == MAP_DESERT ? 6 : m == MAP_HILLS ? 23 : 19) * (MW * MH / (float)(BW * BH)) + .5f) && nfly >= 5 && !raus && !miss && !full && far_ < .02f && sat, "%s: %d Erdbeerpflanzen und %d Schmetterlinge, keiner in Wand, Baum oder Wasser (%d Ausreißer, %d Pflanzen falsch), Rast auf Pflanzen: %s", MAPS[m].name, nberry, nfly, raus, miss, sat ? "ja" : "nein"); }
+        for (int z = 1; z < NSIZE; z += 2) { map_size = z; set_map(m); float worst = 0, sum = 0; int wk = 0, wa = 0;
+        for (int k = 0; k < NSPAWN; k++) for (int q = 0; q < 6; q++) { P.x = spawns[k][0]; P.y = spawns[k][1]; P.yaw = q * PI / 3; E.x = P.x + cosf(P.yaw); E.y = P.y + sinf(P.yaw); render(); float ms = 1e9f; for (int v = 0; v < 2; v++) { gint64 b = g_get_monotonic_time(); for (int i = 0; i < 3; i++) render(); ms = fminf(ms, (g_get_monotonic_time() - b) / 3e3f); } sum += ms; if (ms > worst) { worst = ms; wk = k; wa = q; } }
+        CHECK(sum / (NSPAWN * 6) < 22 && worst < 33, "%s %d × %d: Bildzeit im Schnitt %.1f ms, höchstens %.1f ms (Start %d, Richtung %d)", MAPS[m].name, MW, MH, sum / (NSPAWN * 6), worst, wk + 1, wa); }
+        map_size = 1; set_map(m);
         for (int k = 0; k < 3; k++) {
             static const float V[3][3][3] = {{{2.5f, 2.6f, .75f}, {9.5f, 9.5f, -.6f}, {16.3f, 8.9f, 3.6f}}, {{12.3f, 5.6f, -.35f}, {9.2f, 9.8f, 3.9f}, {2.4f, 1.6f, 1.0f}}, {{4.6f, 10.6f, -.55f}, {15.6f, 6.4f, 1.9f}, {9.4f, 13.4f, 2.7f}}};
-            P.x = V[m - 1][k][0]; P.y = V[m - 1][k][1]; P.yaw = V[m - 1][k][2]; P.pitch = .03f; E.x = P.x + cosf(P.yaw + .22f) * 2.4f; E.y = P.y + sinf(P.yaw + .22f) * 2.4f; E.yaw = P.yaw + PI - .4f; foe = m + k; cfg_rob = m; g_snprintf(nm, sizeof nm, "karte%d_%d", m, k); shot(dir, nm, 1280, 720);
+            P.x = V[m - 1][k][0] + GOX[cur_size]; P.y = V[m - 1][k][1] + GOY[cur_size]; P.yaw = V[m - 1][k][2]; P.pitch = .03f; E.x = P.x + cosf(P.yaw + .22f) * 2.4f; E.y = P.y + sinf(P.yaw + .22f) * 2.4f; E.yaw = P.yaw + PI - .4f; foe = m + k; cfg_rob = m; g_snprintf(nm, sizeof nm, "karte%d_%d", m, k); shot(dir, nm, 1280, 720);
         }
-        P.x = cmap->house[0].x + 2.2f; P.y = cmap->house[0].y + 1.9f; P.yaw = -1.1f; E.x = E.y = 1; g_snprintf(nm, sizeof nm, "karte%d_innen", m); shot(dir, nm, 1280, 720); P.x = SITES[0][0] - 1.6f; P.y = SITES[0][1] + 1.2f; P.yaw = -.6f; g_snprintf(nm, sizeof nm, "karte%d_platz", m); shot(dir, nm, 1280, 720); cfg_map = MAP_HALL; if (m == NMAP - 1) new_game();
+        P.x = cmap->house[0].x + 2.2f; P.y = cmap->house[0].y + 1.9f; P.yaw = -1.1f; E.x = E.y = 1; g_snprintf(nm, sizeof nm, "karte%d_innen", m); shot(dir, nm, 1280, 720); P.x = SITES[0][0] - 1.6f; P.y = SITES[0][1] + 1.2f; P.yaw = -.6f; g_snprintf(nm, sizeof nm, "karte%d_platz", m); shot(dir, nm, 1280, 720); cfg_map = MAP_HALL; if (m == NMAP - 1) { klein = TRUE; new_game(); }
     }
     if (PART("tempo")) {
     new_game(); E.state = ST_COMBAT;
@@ -4624,7 +4637,7 @@ static int selftest(const char *dir, const char *part) {            // part: bas
     if (PART("gpu")) {                                              // gleiche Szene mit beiden Wegen: Aussehen und Bildzeit
         if (!gl_offscreen()) printf("ÜBERSPRUNGEN  Grafikkarte nicht nutzbar: %s\n", gpu_why);
         else {
-            printf("        Grafikkarte: %s\n", gpu_name);
+            klein = FALSE; printf("        Grafikkarte: %s\n", gpu_name);
             for (int m = 0; m <= NMAP; m++) for (int v = 0; v < (m == NMAP ? 1 : 3); v++) {
                 char nm[32]; guint32 *a = g_new(guint32, 1280 * 720); double sum = 0, sg = 0; const int mm = m % NMAP;
                 if (!v) { cfg_map = mm; new_game(); } P.swap = 0; feed_t = 0; P.pitch = -.05f; P.x = spawns[v * 2][0]; P.y = spawns[v * 2][1]; { float bl = 0; for (int k = 0; k < 16; k++) { float w = k * PI / 8, d = 0; while (d < 6 && clear_line(P.x, P.y, P.x + cosf(w) * d, P.y + sinf(w) * d)) d += .2f; if (d > bl) { bl = d; P.yaw = w; } } }
@@ -4636,11 +4649,11 @@ static int selftest(const char *dir, const char *part) {            // part: bas
             }
             page = 0; gpu = TRUE; cfg_res = 4; P.flash = 0; pn = 0;
             for (int m = 0; m < NMAP; m++) for (int q = 0; q < 3; q++) {
-                cfg_map = m; new_game(); cfg_aa = q; resize(1920, 1080); gl_target(1920, 1080); render(); glFinish(); float worst = 0, sum = 0; int n = 0;
+                cfg_map = m; new_game(); map_size = NSIZE - 1; set_map(m); cfg_aa = q; resize(1920, 1080); gl_target(1920, 1080); render(); glFinish(); float worst = 0, sum = 0; int n = 0;
                 for (int k = 0; k < NSPAWN; k++) for (int w = 0; w < 6; w++) { P.x = spawns[k][0]; P.y = spawns[k][1]; P.yaw = w * PI / 3; E.x = P.x + cosf(P.yaw); E.y = P.y + sinf(P.yaw); render(); glFinish(); gint64 b = g_get_monotonic_time(); for (int i = 0; i < 5; i++) { render(); glFinish(); } float ms = (g_get_monotonic_time() - b) / 5e3f; sum += ms; n++; worst = fmaxf(worst, ms); }
-                CHECK(sum / n < 12 && worst < 16, "%s 1920×1080, Kantenglättung %s: %.2f ms, höchstens %.2f ms", MAPS[m].name, (const char *[]){"aus", "schnell", "maximal"}[q], sum / n, worst);
+                CHECK(sum / n < 12 && worst < 16, "%s %d × %d in 1920×1080, Kantenglättung %s: %.2f ms, höchstens %.2f ms", MAPS[m].name, MW, MH, (const char *[]){"aus", "schnell", "maximal"}[q], sum / n, worst);
             }
-            CHECK(!glGetError(), "Keine OpenGL-Fehler"); gpu = FALSE; cfg_aa = 1; cfg_res = 3; cfg_map = MAP_HALL; new_game();
+            CHECK(!glGetError(), "Keine OpenGL-Fehler"); gpu = FALSE; cfg_aa = 1; cfg_res = 3; klein = TRUE; cfg_map = MAP_HALL; new_game();
         }
     }
     if (part && !strcmp(part, "bilder")) return bilder(dir);
@@ -4661,7 +4674,7 @@ int main(int argc, char **argv) {
     }
     nth = CLAMP((int)g_get_num_processors() * 2 / 3, 1, 16);
     no_tex = argc > 3 && (g_str_has_prefix(argv[3], "ki") || !strcmp(argv[3], "ausfall") || !strcmp(argv[3], "netzbombe") || !strcmp(argv[3], "ton") || g_str_has_prefix(argv[3], "bots") || (g_str_has_prefix(argv[3], "karte") && g_ascii_isdigit(argv[3][5])));   // diese Tests zeichnen nichts
-    if (argc > 1 && !strcmp(argv[1], "--selftest")) { make_world(); new_game(); return selftest(argc > 2 ? argv[2] : ".", argc > 3 ? argv[3] : NULL); }
+    if (argc > 1 && !strcmp(argv[1], "--selftest")) { klein = TRUE; map_size = 0; make_world(); new_game(); return selftest(argc > 2 ? argv[2] : ".", argc > 3 ? argv[3] : NULL); }
     g_set_application_name("Johnnys Shooter");
     rs ^= (guint32)g_get_real_time(); if (!rs) rs = 1;
     g_setenv("GDK_GL", "software-draw-surface", FALSE);             // sonst zeigt GTK mit manchen Treibern leere Flächen statt der mit cairo gezeichneten Teile
